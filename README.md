@@ -12,8 +12,7 @@
 └─ public/
    ├─ app.min.js          前端脚本（已压缩）
    ├─ style.min.css       前端样式（已压缩）
-   ├─ OwO.json            表情数据（已压缩）
-   └─ screenshot.webp     站点截图（可选，删掉不影响运行）
+   └─ OwO.json            表情数据（已压缩）
 ```
 
 运行时会在同级目录自动创建 `data/` 存放 SQLite 数据库（Node 22.5+）。
