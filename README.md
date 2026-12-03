@@ -69,11 +69,11 @@
 
 | 文件 | 大小 |
 | --- | --- |
-| server.js | 182.4 KB（186,731 字节） |
-| public/app.min.js | 49.3 KB（50,528 字节） |
+| server.js | 182.4 KB（186,787 字节） |
+| public/app.min.js | 49.6 KB（50,819 字节） |
 | public/style.min.css | 38.7 KB（39,596 字节） |
 | public/OwO.json | 28.6 KB（29,317 字节） |
-| **合计** | **299.0 KB（306,172 字节）** |
+| **合计** | **299.3 KB（306,519 字节）** |
 
 不含 README、.gitignore；全部为已压缩的源码与数据文件。
 
