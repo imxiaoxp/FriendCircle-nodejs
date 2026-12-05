@@ -1,0 +1,8 @@
+{
+  "$schema": "https://cdnstatic.tencentcs.com/edgeone/pages/docs/edgeone.schema.json",
+  "outputDirectory": "dist",
+  "buildCommand": "true",
+  "installCommand": "true",
+  "nodeVersion": "20",
+  "cloudFunctions": { "maxDuration": 30 }
+}
