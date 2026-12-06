@@ -50,7 +50,7 @@
 - 零依赖、单文件服务端（`server.js`），仅需 Node.js
 - 安装时可选本地 SQLite 或 Upstash / Redis / MySQL / PostgreSQL / Supabase
 - 前端无本地图片依赖，第三方库全部走国内 CDN
-- 源码经压缩，服务端、前端、数据与配置文件合计约 298.7 KB
+- 源码经压缩，服务端、前端、数据与配置文件合计约 301.9 KB
 
 ## 目录结构
 
@@ -71,11 +71,11 @@
 | 文件 | 大小 |
 | --- | --- |
 | server.js | 181.5 KB（185,876 字节） |
-| public/app.min.js | 49.6 KB（50,819 字节） |
-| public/style.min.css | 38.7 KB（39,596 字节） |
+| public/app.min.js | 51.5 KB（52,753 字节） |
+| public/style.min.css | 40.0 KB（40,929 字节） |
 | public/OwO.json | 28.6 KB（29,317 字节） |
 | package.json | 0.3 KB（269 字节） |
-| **合计** | **298.7 KB（305,877 字节）** |
+| **合计** | **301.9 KB（309,144 字节）** |
 
 不含 README、.gitignore；全部为项目运行所需的源码、数据与配置文件。
 
