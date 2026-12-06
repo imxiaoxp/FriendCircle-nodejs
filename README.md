@@ -2,7 +2,7 @@
 
 零依赖的单文件 Node.js 博客（朋友圈式信息流），支持九宫格图片、点赞/评论、搜索、归档、RSS、访问统计与密码保护后台；博客正文插入的 B 站视频可走 1080P DASH 直连播放。
 
-本目录是「超级精简版」：不打包图片资源、静态库全部走国内 CDN、源码已压缩。
+本目录是「超级精简版」：不打包图片资源、静态库全部走国内 CDN、源码已压缩；附带最小化 `package.json`，部分要求项目清单的托管平台可直接用 `npm start` 启动。
 
 ## 功能特性
 
@@ -50,13 +50,14 @@
 - 零依赖、单文件服务端（`server.js`），仅需 Node.js
 - 安装时可选本地 SQLite 或 Upstash / Redis / MySQL / PostgreSQL / Supabase
 - 前端无本地图片依赖，第三方库全部走国内 CDN
-- 源码经压缩，前端与数据文件合计约 299 KB
+- 源码经压缩，服务端、前端、数据与配置文件合计约 299.6 KB
 
 ## 目录结构
 
 ```
 .
 ├─ server.js              服务端（已压缩）
+├─ package.json           零依赖启动声明（engines >=20）
 └─ public/
    ├─ app.min.js          前端脚本（已压缩）
    ├─ style.min.css       前端样式（已压缩）
@@ -73,21 +74,24 @@
 | public/app.min.js | 49.6 KB（50,819 字节） |
 | public/style.min.css | 38.7 KB（39,596 字节） |
 | public/OwO.json | 28.6 KB（29,317 字节） |
-| **合计** | **299.4 KB（306,567 字节）** |
+| package.json | 0.3 KB（269 字节） |
+| **合计** | **299.6 KB（306,836 字节）** |
 
-不含 README、.gitignore；全部为已压缩的源码与数据文件。
+不含 README、.gitignore；全部为项目运行所需的源码、数据与配置文件。
 
 
 ## 环境要求
 
 - Node.js **22.5+**（本地 SQLite 依赖 `node:sqlite`）
 - Node 20 也能运行，但本地持久化会被停用，必须使用远端存储
-- 无需 `npm install`；仅在使用 MySQL / PostgreSQL 时需安装对应驱动
+- 自带 `package.json`（`engines.node >= 20`，`npm start` 即 `node server.js`）；无需 `npm install`，仅在使用 MySQL / PostgreSQL 时需安装对应驱动
 
 ## 快速开始
 
 ```bash
 PORT=8000 node server.js
+# 或
+PORT=8000 npm start
 ```
 
 打开 `http://<主机>:8000/install`，填写站点名称、管理员账号/密码，选择存储方式并提交即可。
@@ -122,7 +126,7 @@ docker run -d -p 8000:8000 -v fc-data:/app/data friendcircle
 
 ### 托管平台（Railway / Render / Fly / Zeabur 等）
 
-- 启动命令：`node server.js`
+- 启动命令：`node server.js`（或 `npm start`）
 - 平台文件系统通常是临时的：要么挂载持久卷，要么在安装页/环境变量里配置远端存储
 - 纯 Serverless 平台（Vercel 函数、Workers 等）不适合本项目
 
