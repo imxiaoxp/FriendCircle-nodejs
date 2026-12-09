@@ -1,13 +1,14 @@
 {
   "name": "friendcircle-node",
-  "version": "1.3.24",
+  "version": "2.0.0",
   "private": true,
   "description": "FriendCircle 动态版：零依赖 Node.js 服务",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5"
   }
 }
