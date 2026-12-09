@@ -1,8 +1,8 @@
 # FriendCircle · 超级精简版
 
-零依赖的单文件 Node.js 博客（朋友圈式信息流），支持九宫格图片、点赞/评论、搜索、归档、RSS、访问统计与密码保护后台；博客正文插入的 B 站视频可走 1080P DASH 直连播放。
+零依赖的单文件 Node.js 博客（朋友圈式信息流），支持九宫格图片、点赞/评论、搜索、归档、RSS、访问统计、视频采集与密码保护后台；正文插入的 B 站视频支持分集与 1080P DASH 直连播放。
 
-本目录是「超级精简版」：不打包图片资源、静态库全部走国内 CDN、源码已压缩；附带最小化 `package.json`，部分要求项目清单的托管平台可直接用 `npm start` 启动。
+本目录是「超级精简版」：服务端只有 `server.js` 单文件，第三方静态库走国内 CDN，附带本地图片与备用静态库；提供最小化 `package.json`，支持 `node server.js` 或 `npm start` 启动。
 
 ## 功能特性
 
@@ -14,77 +14,87 @@
 - 代码块高亮（Prism）：行号、一键复制
 - 表情面板（OwO），文章与评论均可使用
 - 媒体短代码：`[Music]`（APlayer 音乐）、`[Video]`（视频）、`[play]`（播放器）
-- 全站搜索、归档页、分页浏览
+- B 站视频支持 `?p=N` 分集，`[Video]` 与 `[play]` 均可保留分集参数
+- 全站搜索、按年月归档、作者归档、分页浏览
 - RSS 订阅 `/feed.xml`
 - 深色 / 浅色主题切换，记住访客选择
 - 图片灯箱查看、封面渐变回退
-- 站点个性化：标题、昵称、签名、头像、LOGO、封面、背景音乐、友链
+- 站点个性化：标题、昵称、签名、头像、LOGO、封面、背景音乐、登录背景、友链
 
 ### 互动与账号
 
 - 点赞、内联评论、评论回复（AJAX 提交，无需跳转）
 - 多用户体系：管理员管理全部内容，普通账号只管理自己的动态
 - 注册开关可配置（`/admin/register`）
-- 邮件提醒（SMTP）：动态收到评论、评论被回复时邮件通知；注册与找回密码使用邮箱验证码，获取验证码可选图形人机验证
-- 兼容接口 `/forget.php`：一键清除浏览器记住的评论昵称、邮箱与网址（沿用 Typecho 的 Cookie 命名，由 Node 处理，非 PHP 文件）
+- 邮件提醒（SMTP）：动态收到评论、评论被回复时邮件通知；注册与找回密码使用邮箱验证码，获取验证码可选图形验证码
+- 兼容接口 `/forget.php`：一键清除浏览器记住的评论昵称、邮箱与网址（由 Node 处理，不是 PHP 文件）
 - 访问统计：今日 / 昨日 / 总计，可设置显示位置与刷新间隔
 
 ### 后台管理
 
 - 密码保护后台，安装向导 `/install` 完成初始化
+- 默认进入「写动态」页面，导航顺序可直达动态列表、评论、用户、设置
 - 动态管理：新增、编辑、删除
+- 视频采集：可开关，配置采集 API 后按关键词搜索，选择后自动插入 `[play]` 剧集与简介
 - 评论管理：审核、编辑、删除
 - 用户管理：新增、修改、删除，角色区分
-- 站点设置：站点信息、头像、LOGO、封面、BGM、友链、B 站解析 Cookie、评论显示条数、注册与统计开关
+- 站点设置：站点信息、头像、LOGO、封面、BGM、登录背景、友链、B 站解析 Cookie、视频采集、邮件提醒、评论显示条数、注册与统计开关
 - 账号资料与密码修改
 - 数据存储状态展示：当前存储类型、配置来源与连接状态
 
 ### 媒体解析
 
 - 工具页 `/tools`：B 站、抖音解析，以及西瓜、飞凡、电影天堂等资源的 m3u8 去广告功能
-- 博客正文插入 B 站视频后自动生成 DASH 清单（1080P 画面 + 音频），优先使用免 Referer 的 `mcdn` 直连地址，媒体流量不经过服务器
+- 正文插入 B 站视频后自动生成 DASH 清单（1080P 画面 + 音频），优先使用免 Referer 的 `mcdn` 直连地址，媒体流量不经过服务器
 - B 站短链 `/b/BV号` 直接 302 到 720P mp4，适合轻量嵌入
 
 ### 技术特点
 
 - 零依赖、单文件服务端（`server.js`），仅需 Node.js
-- 安装时可选本地 SQLite 或 Upstash / Redis / MySQL / PostgreSQL / Supabase
-- 前端无本地图片依赖，第三方库全部走国内 CDN
-- 源码经压缩，服务端、前端、数据与配置文件合计约 301.9 KB
+- 安装时可选本地 SQLite、MySQL / MariaDB、PostgreSQL 或 Supabase（关系型分表）
+- 第三方库全部走国内 CDN；本地 `public/assets/lib` 仅作离线备份
+- 支持 `.env.local`（通过 `run.sh` 加载）或 `data/storage.json` 持久化存储配置
 
 ## 目录结构
 
 ```
 .
-├─ server.js              服务端（已压缩）
-├─ package.json           零依赖启动声明（engines >=20）
+├─ server.js              服务端（单文件）
+├─ package.json           启动声明与版本信息
+├─ run.sh                 可选启动脚本，自动加载同目录 .env.local
 └─ public/
-   ├─ app.min.js          前端脚本（已压缩）
-   ├─ style.min.css       前端样式（已压缩）
-   └─ OwO.json            表情数据（已压缩）
+   ├─ app.min.js          前端脚本
+   ├─ style.min.css       前端样式
+   ├─ OwO.json            表情数据
+   └─ assets/
+      ├─ img/             默认头像、封面、图标、登录背景
+      └─ lib/             本地备用静态库（页面默认走 CDN）
 ```
 
-运行时会在同级目录自动创建 `data/` 存放 SQLite 数据库（Node 22.5+）。
+运行时会在同级目录自动创建 `data/`，存放 SQLite 数据库和 `storage.json` 存储配置。
 
 ## 代码体积
 
 | 文件 | 大小 |
 | --- | --- |
-| server.js | 181.5 KB（185,876 字节） |
-| public/app.min.js | 51.5 KB（52,753 字节） |
-| public/style.min.css | 40.0 KB（40,929 字节） |
-| public/OwO.json | 28.6 KB（29,317 字节） |
-| package.json | 0.3 KB（269 字节） |
-| **合计** | **301.9 KB（309,144 字节）** |
+| server.js | 349.1 KB（357,512 字节） |
+| public/app.min.js | 141.5 KB（144,931 字节） |
+| public/style.min.css | 40.3 KB（41,318 字节） |
+| public/OwO.json | 38.1 KB（39,005 字节） |
+| package.json | 0.3 KB（301 字节） |
+| **合计** | **约 569.4 KB（583,067 字节）** |
 
-不含 README、.gitignore；全部为项目运行所需的源码、数据与配置文件。
-
+不含 `public/assets/`（约 2.1 MB 图片与离线备用库）、README 与 `.gitignore`。
 
 ## 环境要求
 
 - Node.js **22.5+**（本地 SQLite 依赖 `node:sqlite`）
-- Node 20 也能运行，但本地持久化会被停用，必须使用远端存储
-- 自带 `package.json`（`engines.node >= 20`，`npm start` 即 `node server.js`）；无需 `npm install`，仅在使用 MySQL / PostgreSQL 时需安装对应驱动
+- Node 20 也能启动，但本地 SQLite 会被停用，必须使用 MySQL / PostgreSQL / Supabase
+- 无需 `npm install`；仅使用 MySQL / PostgreSQL 时需安装对应驱动：
+  ```bash
+  npm i mysql2
+  npm i pg
+  ```
 
 ## 快速开始
 
@@ -92,20 +102,28 @@
 PORT=8000 node server.js
 # 或
 PORT=8000 npm start
+# 或（自动加载 .env.local）
+./run.sh
 ```
 
-打开 `http://<主机>:8000/install`，填写站点名称、管理员账号/密码，选择存储方式并提交即可。
+打开 `http://<主机>:8000/install`，填写站点名称、管理员账号和密码（必填，至少 8 位），选择存储方式并提交。安装完成后默认进入写动态页面。
 
 ## 部署
 
 ### VPS / 宝塔 / 通用主机
 
 ```bash
-# 建议用 pm2 或 systemd 守护
 pm2 start server.js --name friendcircle
 ```
 
-Nginx 反代到 `127.0.0.1:8000` 即可，注意开启 HTTPS。
+或使用 `run.sh`：
+
+```bash
+chmod 755 run.sh
+./run.sh
+```
+
+Nginx 反代到 `127.0.0.1:8000` 即可，建议开启 HTTPS。若用宝塔 Node 项目，启动命令选 `node server.js`，项目端口填 `8000`，并确保运行用户对 `data/` 有写权限。
 
 ### Docker
 
@@ -127,7 +145,7 @@ docker run -d -p 8000:8000 -v fc-data:/app/data friendcircle
 ### 托管平台（Railway / Render / Fly / Zeabur 等）
 
 - 启动命令：`node server.js`（或 `npm start`）
-- 平台文件系统通常是临时的：要么挂载持久卷，要么在安装页/环境变量里配置远端存储
+- 平台文件系统通常是临时的：要么挂载持久卷，要么配置远端存储
 - 纯 Serverless 平台（Vercel 函数、Workers 等）不适合本项目
 
 ## 环境变量
@@ -135,42 +153,67 @@ docker run -d -p 8000:8000 -v fc-data:/app/data friendcircle
 | 变量 | 说明 |
 | --- | --- |
 | `PORT` | 监听端口，默认 `8000` |
-| `ADMIN_PASSWORD` | 初始管理员密码（也可在安装页设置） |
-| `FC_STORAGE_TYPE` | `sqlite` / `upstash` / `redis` / `mysql` / `postgres` / `supabase` |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Upstash REST |
-| `REDIS_URL`、`REDIS_HOST` | Redis |
-| `DATABASE_URL` 或 `PGHOST` / `PGDATABASE` / `PGUSER` / `PGPASSWORD` | PostgreSQL |
-| `MYSQL_HOST` / `MYSQL_DATABASE` / `MYSQL_USER` / `MYSQL_PASSWORD` | MySQL / MariaDB |
+| `ADMIN_PASSWORD` | 可选，显式覆盖管理员密码；不设置时以安装页填写为准 |
+| `FC_STORAGE_TYPE` | `sqlite` / `mysql` / `postgres` / `supabase` |
+| `DATABASE_URL` | MySQL 或 PostgreSQL 连接串，设置后可省略分项变量 |
+| `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DATABASE` / `MYSQL_USER` / `MYSQL_PASSWORD` | MySQL / MariaDB |
+| `PGHOST` / `PGPORT` / `PGDATABASE` / `PGUSER` / `PGPASSWORD` | PostgreSQL |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Supabase |
-| `FC_KV_TABLE` / `FC_DB_SSL` | 数据表名 / 是否启用 SSL |
+| `FC_DB_SSL` / `DB_SSL` | MySQL / PostgreSQL 是否启用 TLS |
 | `DOUYIN_COOKIE` | 抖音解析 Cookie（可选） |
+
+`.env.local` 只会在通过 `run.sh` 启动时加载；`npm start` / `node server.js` 不会自动读取。
 
 ## 数据存储
 
-- 默认：本地 SQLite，`data/data.db`
-- 可选：Upstash、Redis、MySQL、PostgreSQL、Supabase（安装页或环境变量配置）
+- 默认：本地 SQLite，数据库文件 `data/data.db`（Node 22.5+）
+- 可选：MySQL / MariaDB、PostgreSQL、Supabase
+- 首次连接远端存储会自动创建 `fc_*` 分表；Supabase 需先在 SQL Editor 建表，表结构与安装页提示一致
+- 安装或首次从环境变量连接成功后，会在 `data/storage.json` 写入存储配置，重启时按「环境变量 → `storage.json` → SQLite」顺序恢复
+- `storage.json` 含数据库密码，权限应为 `600`，不要提交到仓库或放入公开目录
 - 后台「站点设置 → 数据存储」可查看当前生效的存储类型、配置来源与连接状态
 
 ## 静态资源说明
 
-- **图片**：默认不引用任何本地图片，LOGO/头像/图标为内联 SVG，封面使用 CSS 渐变，无额外图片请求；可在后台「站点设置 → 站点 LOGO 地址」填写自定义 LOGO（同时用于页面图标、登录页与后台顶栏），留空则使用默认内联 SVG
+- **本地图片**：`public/assets/img/` 提供默认头像、封面、favicon 与登录背景，缺失时页面有内联 SVG 或渐变回退
 - **第三方库**：artplayer、aplayer、Prism、blueimp-md5、hls.js 走 `registry.npmmirror.com`；dash.js 走 `cdn.bootcdn.net`
-- 浏览器需能访问上述 CDN；若网络受限，可自行下载库文件并改回本地路径
+- `public/assets/lib/` 是本地离线备份，页面默认不引用；如需完全离线，可把 CDN 地址改回 `/assets/lib/...`
+- 浏览器需能访问上述 CDN；若网络受限，请改用本地备用库
 
 ## 常见问题
 
 **安装后数据会不会丢？**
-Node 22.5+ 且使用本地 SQLite 时，`data/` 目录需持久保存（容器要挂卷）；Node 20 或临时文件系统请改用远端存储。
+Node 22.5+ 且使用本地 SQLite 时，`data/` 目录需持久保存（容器要挂卷）。若重启后回到安装页，检查 `data/storage.json` 是否存在、权限是否可读，以及环境变量配置是否完整。
 
-**`/assets/img/favicon.png` 返回 404？**
-精简版已删除该目录且页面不再引用，404 属正常现象，无影响。
+**MySQL 报 `caching_sha2_password` / RSA 公钥错误？**
+MySQL 8 在非 TLS 连接下需要获取公钥。项目默认允许该行为；也可在安装页勾选「启用 TLS」，或为数据库账号改用 `mysql_native_password`。
+
+**视频采集提示请求超时？**
+先确认服务器能否直接访问采集 API：
+```bash
+curl -4 -m 10 '<采集API地址>&ac=detail&wd=test&pg=1'
+```
+服务器出站受限时，需要换一个可达的 API 或配置代理，与站点是否 HTTPS 无关。
 
 **B 站 1080P 不生效？**
 需要在后台「站点设置」填写 B 站解析 Cookie（`SESSDATA` 等）；无 Cookie 时只能拿到低清晰度。
 
+**B 站分集怎么插入？**
+使用带 `p` 参数的链接，例如 `https://www.bilibili.com/video/BV1xx411c7de?p=2`；`[Video]` 与 `[play]` 都会保留该分集。
+
 **MySQL / PostgreSQL 报驱动缺失？**
 在项目目录执行 `npm i mysql2` 或 `npm i pg`。
 
+**后台密码忘了怎么办？**
+可在启动环境中显式设置 `ADMIN_PASSWORD` 后重启，会覆盖管理员密码；也可直接修改数据库中的管理员记录。
+
+## 安全建议
+
+- 安装时设置强管理密码，不要使用默认或弱密码
+- `data/` 目录不要暴露到 Web，建议权限 `700`，`storage.json` 权限 `600`
+- 数据库账号使用最小权限，并限制为 `localhost` / `127.0.0.1`
+- 生产环境建议放在 Nginx 反向代理之后并启用 HTTPS
+
 ## 版本
 
-构建版本见安装页 / 后台页脚（`server.js` 中的 `BUILD`）。
+当前版本 `2.0.0`，与安装页、后台页脚显示的 `BUILD` 一致。
