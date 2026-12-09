@@ -1,6 +1,6 @@
 # FriendCircle Node
 
-FriendCircle 动态版的后端与后台，使用原生 Node.js 实现，零前端构建、单页动态流。源码按模块拆分，构建时打包为单个 `dist/server.js`。
+FriendCircle 动态版的后端与后台使用原生 Node.js 实现，零前端构建，前后端同页输出动态流。源码按模块拆分，构建时打包为单个 `dist/server.js`；构建产物位于 `dist/` 目录，部署时只需上传该目录下的全部文件。
 
 当前版本：`2.1.0`
 
