@@ -195,6 +195,12 @@ function mdRender(src) {
   const listTypeOf = function (l) {
     return /^\s*\d+[.)]\s+/.test(l) ? 'ol' : 'ul';
   };
+  /* 有序列表保留书写时的起始编号，例如从 3. 开始应渲染为 3、4、5 */
+  const listStartOf = function (l) {
+    const m = l.match(/^\s*(\d+)[.)]\s+/);
+    if (!m) return 1;
+    return Math.max(0, parseInt(m[1], 10) || 0);
+  };
   const renderLi = function (item) {
     const task = item.match(/^\[([ xX])\]\s+([\s\S]*)$/);
     if (task) {
@@ -205,7 +211,8 @@ function mdRender(src) {
   /* 按缩进递归解析列表：更深缩进归入上一个 li，遇到更浅缩进或换类型即结束 */
   const parseList = function (idx, base) {
     const type = listTypeOf(lines[idx]);
-    let html = '<' + type + '>';
+    const start = type === 'ol' ? listStartOf(lines[idx]) : 1;
+    let html = '<' + type + (type === 'ol' && start !== 1 ? ' start="' + start + '"' : '') + '>';
     while (idx < lines.length && isListLine(lines[idx])) {
       const ind = indentOf(lines[idx]);
       if (ind < base) break;

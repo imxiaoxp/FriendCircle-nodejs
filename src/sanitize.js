@@ -22,6 +22,9 @@ const GLOBAL_ATTRS = ['class', 'id', 'title', 'style', 'data-*'];
 const TAG_ATTRS = {
   a: ['href', 'target', 'rel', 'name'],
   img: ['src', 'alt', 'width', 'height', 'loading'],
+  ol: ['start', 'type'],
+  ul: ['type'],
+  li: ['value', 'type'],
   td: ['colspan', 'rowspan', 'align'],
   th: ['colspan', 'rowspan', 'align'],
   video: ['src', 'controls', 'autoplay', 'loop', 'muted', 'poster', 'preload', 'playsinline'],
@@ -82,6 +85,10 @@ function sanitizeAttrs(tag, raw) {
     if (name === 'href' || name === 'src' || name === 'poster') {
       value = safeUrl(value, name);
       if (!value) continue;
+    } else if (name === 'start' || name === 'value') {
+      /* 有序列表起始编号，仅允许整数 */
+      if (!/^-?\d+$/.test(value.trim())) continue;
+      value = value.trim();
     } else if (name === 'style') {
       value = safeStyle(value);
       if (!value.trim()) continue;

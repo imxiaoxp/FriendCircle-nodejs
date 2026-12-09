@@ -4258,6 +4258,12 @@ function mdRender(src) {
   const listTypeOf = function (l) {
     return /^\s*\d+[.)]\s+/.test(l) ? 'ol' : 'ul';
   };
+  /* 有序列表保留书写时的起始编号，例如从 3. 开始应渲染为 3、4、5 */
+  const listStartOf = function (l) {
+    const m = l.match(/^\s*(\d+)[.)]\s+/);
+    if (!m) return 1;
+    return Math.max(0, parseInt(m[1], 10) || 0);
+  };
   const renderLi = function (item) {
     const task = item.match(/^\[([ xX])\]\s+([\s\S]*)$/);
     if (task) {
@@ -4268,7 +4274,8 @@ function mdRender(src) {
   /* 按缩进递归解析列表：更深缩进归入上一个 li，遇到更浅缩进或换类型即结束 */
   const parseList = function (idx, base) {
     const type = listTypeOf(lines[idx]);
-    let html = '<' + type + '>';
+    const start = type === 'ol' ? listStartOf(lines[idx]) : 1;
+    let html = '<' + type + (type === 'ol' && start !== 1 ? ' start="' + start + '"' : '') + '>';
     while (idx < lines.length && isListLine(lines[idx])) {
       const ind = indentOf(lines[idx]);
       if (ind < base) break;
@@ -4429,6 +4436,9 @@ const GLOBAL_ATTRS = ['class', 'id', 'title', 'style', 'data-*'];
 const TAG_ATTRS = {
   a: ['href', 'target', 'rel', 'name'],
   img: ['src', 'alt', 'width', 'height', 'loading'],
+  ol: ['start', 'type'],
+  ul: ['type'],
+  li: ['value', 'type'],
   td: ['colspan', 'rowspan', 'align'],
   th: ['colspan', 'rowspan', 'align'],
   video: ['src', 'controls', 'autoplay', 'loop', 'muted', 'poster', 'preload', 'playsinline'],
@@ -4489,6 +4499,10 @@ function sanitizeAttrs(tag, raw) {
     if (name === 'href' || name === 'src' || name === 'poster') {
       value = safeUrl(value, name);
       if (!value) continue;
+    } else if (name === 'start' || name === 'value') {
+      /* 有序列表起始编号，仅允许整数 */
+      if (!/^-?\d+$/.test(value.trim())) continue;
+      value = value.trim();
     } else if (name === 'style') {
       value = safeStyle(value);
       if (!value.trim()) continue;
