@@ -1,5 +1,7 @@
-data/
+# 本地真实凭据，勿提交
+.env.local
 node_modules/
-*.log
-.DS_Store
-Thumbs.db
+# 运行时数据（含存储密码/Token）
+data/
+# 构建产物
+dist/

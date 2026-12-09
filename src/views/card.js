@@ -1,0 +1,124 @@
+'use strict';
+
+const { approvedComments, commentForm, commentsHtml } = require('../comments');
+const { owoReplace } = require('../emoji');
+const { markdownToHtml } = require('../markdown');
+const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('../media');
+const renderCache = require('../renderCache');
+const { mailAvatar, opt, siteMailAvatar } = require('../site');
+const { state } = require('../state');
+const { esc, fmtDate } = require('../utils');
+
+/* 正文解析结果按内容指纹缓存，列表/搜索/详情重复渲染时不再重复解析 */
+function renderPost(post) {
+  return renderCache.get(post, function () {
+    const raw = markdownToHtml(mediaParse(post.text));
+    const extracted = extractPlayers(raw);
+    return {
+      raw: raw,
+      detail: owoReplace(linkBlank(raw)),
+      players: extracted[0].replace(/<div class="video-tabs">[\s\S]*?<\/div>/g, ''),
+      list: owoReplace(momentText(extracted[1], true)),
+      search: momentText(mediaParse(post.text), false),
+      images: images(raw)
+    };
+  });
+}
+
+/* 供搜索使用，避免重复做 mediaParse + momentText */
+function postSearchText(post) {
+  return renderPost(post).search;
+}
+
+function cardHtml(post, detail, ctx) {
+  const rendered = renderPost(post);
+  const text = detail ? rendered.detail : rendered.list;
+  const players = detail ? '' : rendered.players;
+
+  const likeNum = Number(state.likes[String(post.cid)] || 0);
+  const total = approvedComments(post.cid).length;
+  const permalink = '/post/' + post.cid + '/';
+  const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
+  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', '小羽');
+  const authorUrl = '/author/' + encodeURIComponent(author);
+  const avatar = (owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar();
+  const location = post.location || '';
+
+  let html = '<article class="fc-card" data-cid="' + post.cid + '">';
+  html += '<div class="fc-card-side"><div class="fc-card-avatar">'
+    + '<a href="' + esc(authorUrl) + '" title="' + esc(author) + '"><img src="' + esc(avatar) + '" alt="' + esc(author) + '" loading="lazy" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
+    + '</div>';
+  if (detail) {
+    html += '<a class="fc-back-float" href="/" title="返回" aria-label="返回">'
+      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>'
+      + '</a>';
+  }
+  html += '</div>';
+
+  html += '<div class="fc-card-body">';
+  html += '<div class="fc-card-head">';
+  html += '<div class="fc-card-name"><p><a href="' + esc(authorUrl) + '">' + esc(author) + '</a></p></div>';
+  html += detail
+    ? '<div class="fc-text fc-detail-text">' + text + '</div>'
+    : '<div class="fc-text fc-fold">' + text + '</div>';
+  if (!detail) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
+  html += '</div>';
+
+  if (!detail) html += players;
+
+  /* 九宫格仅用于列表卡片；详情页图片按正文原样顺排展示 */
+  if (!detail) {
+    const allImages = rendered.images;
+    const shown = allImages.slice(0, 9);
+    const more = allImages.length - shown.length;
+    if (shown.length) {
+      html += '<div class="fc-gallery"';
+      /* 九宫格只渲染前 9 张，但灯箱需要浏览全部图片，故把完整列表写入 data 属性 */
+      if (more > 0) html += ' data-images="' + esc(JSON.stringify(allImages)) + '"';
+      html += '>';
+      shown.forEach(function (src, i) {
+        html += '<div class="fc-photo"><img src="' + esc(src) + '" alt="" loading="lazy">';
+        if (i === 8 && more > 0) html += '<span class="fc-photo-more">+' + more + '</span>';
+        html += '</div>';
+      });
+      html += '</div>';
+    }
+  }
+
+  if (location) {
+    html += '<div class="fc-location"><a>' + esc(location) + '</a></div>';
+  }
+
+  html += '<div class="fc-card-footer">';
+  html += '<div class="fc-card-time"><a href="' + permalink + '"><span data-time="' + post.created + '">' + fmtDate(post.created) + '</span></a></div>';
+  html += '<div class="fc-card-actions">';
+  html += '<div class="fc-action-capsule">';
+  html += '<button class="pill-btn like-btn" type="button" data-cid="' + post.cid + '" data-url="/like.php" aria-label="赞">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg>'
+    + '<span class="pill-text">赞</span></button><p></p>';
+  html += '<button class="pill-btn comment-btn" type="button" data-cid="' + post.cid + '" aria-label="评论">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>'
+    + '<span class="pill-text">评论</span></button>';
+  html += '</div>';
+  html += '<div class="fc-action-dots" title="赞、评论"><p class="fc-action-icon"></p><p></p></div>';
+  html += '</div></div>';
+
+  const showPanel = likeNum > 0 || total > 0;
+  html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
+  html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
+    + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
+    + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
+  html += '<div class="fc-inline-list">'
+    + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
+    + '</div>';
+  html += commentForm(post, ctx, detail);
+  html += '</div>';
+
+  html += '</div></article>';
+  return html;
+}
+
+module.exports = {
+  cardHtml,
+  postSearchText
+};
