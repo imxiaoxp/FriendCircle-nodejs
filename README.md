@@ -4,14 +4,6 @@ FriendCircle 动态版的后端与后台，使用原生 Node.js 实现，零前�
 
 当前版本：`2.0.0`
 
-## 测试
-
-```sh
-npm test
-```
-
-使用 Node.js 内置 `node:test`，零依赖，覆盖 SSRF/XSS 防护、限流、存储版本、渲染缓存与 Meting 短代码等关键逻辑。
-
 ## 功能
 
 - 动态发布、编辑、删除，支持 Markdown、HTML 与 `[Music]`、`[Video]`、`[play]` 短代码；`[Music]` 支持音频直链与 Meting API
@@ -152,7 +144,7 @@ fc_meta  fc_settings  fc_users  fc_posts
 fc_comments  fc_pages  fc_likes  fc_visits
 ```
 
-MySQL / PostgreSQL / Supabase 会自动建表；Supabase 也可手动执行 `supabase-schema.sql`。
+MySQL / PostgreSQL 首次连接时会自动建表；Supabase 通过 REST 接口读写，不会自动建表，必须先在 Supabase SQL Editor 执行 `supabase-schema.sql`。
 
 ## 构建与部署
 
