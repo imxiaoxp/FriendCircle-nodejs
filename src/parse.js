@@ -50,6 +50,8 @@ function m3u8Mode(url) {
   return 'none';
 }
 
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+
 async function fetchPlaylist(url) {
   const r = await fetchGuarded(url, {
     headers: {
@@ -59,7 +61,28 @@ async function fetchPlaylist(url) {
     signal: AbortSignal.timeout(60000)
   }, 5, 'm3u8 地址');
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  const content = await r.text();
+  const declared = Number(r.headers.get('content-length') || 0);
+  if (declared > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
+  let content = '';
+  if (r.body) {
+    const reader = r.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      size += step.value.length;
+      if (size > MAX_PLAYLIST_BYTES) {
+        try { await reader.cancel(); } catch (e) { /* 忽略 */ }
+        throw new Error('m3u8 内容过大');
+      }
+      chunks.push(Buffer.from(step.value));
+    }
+    content = Buffer.concat(chunks).toString('utf8');
+  } else {
+    content = await r.text();
+    if (Buffer.byteLength(content, 'utf8') > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
+  }
   if (content.indexOf('#EXTM3U') === -1) throw new Error('返回内容不是有效的 m3u8');
   return { content: content, url: r.url || url };
 }

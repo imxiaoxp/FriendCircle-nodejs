@@ -1,6 +1,8 @@
 'use strict';
 
 function send(res, status, body, headers) {
+  /* 客户端已断开或响应已结束时直接放弃，避免向已销毁的 socket 写入 */
+  if (!res || res.destroyed || res.writableEnded) return;
   const h = Object.assign({ 'Content-Type': 'text/plain; charset=utf-8' }, headers || {});
   /* 渲染表单时 csrf() 可能已通过 setHeader 写入 cookie，这里合并后再输出 */
   if (res && !res.headersSent && typeof res.getHeaders === 'function') {
@@ -50,13 +52,22 @@ function parseCookies(req) {
 function readBody(req) {
   return new Promise(function (resolve) {
     let raw = '';
+    let done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      resolve(new URLSearchParams(raw));
+    }
     req.on('data', function (chunk) {
+      if (done) return;
       raw += chunk;
       if (raw.length > 1e6) raw = raw.slice(0, 1e6);
     });
-    req.on('end', function () {
-      resolve(new URLSearchParams(raw));
-    });
+    req.on('end', finish);
+    /* 客户端中断时也要结束 Promise，避免请求对象被长期挂起 */
+    req.on('aborted', finish);
+    req.on('close', finish);
+    req.on('error', finish);
   });
 }
 

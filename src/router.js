@@ -456,6 +456,9 @@ async function handleRequestInner(req, res) {
         state.posts.forEach(function (p) {
           if (Number(p.uid) === Number(me.uid)) { p.author = nickname; p.mail = mail; }
         });
+        state.comments.forEach(function (c) {
+          if (Number(c.uid) === Number(me.uid)) { c.author = nickname; c.mail = mail; }
+        });
         saveState();
         redirect(res, '/admin/account?ok=1');
       });
@@ -580,6 +583,7 @@ async function handleRequestInner(req, res) {
         }
         target.nickname = nickname;
         target.mail = mail;
+        const prevRole = target.role;
         target.role = role;
         if (password) {
           const pwd = makeAdmin(password);
@@ -589,8 +593,11 @@ async function handleRequestInner(req, res) {
         state.posts.forEach(function (p) {
           if (Number(p.uid) === Number(target.uid)) { p.author = nickname; p.mail = mail; }
         });
+        state.comments.forEach(function (c) {
+          if (Number(c.uid) === Number(target.uid)) { c.author = nickname; c.mail = mail; }
+        });
         saveState();
-        if (password || (Number(target.uid) !== Number(me.uid) && target.role !== role)) {
+        if (password || (Number(target.uid) !== Number(me.uid) && prevRole !== role)) {
           session.deleteUserSessions(target.uid, Number(target.uid) === Number(me.uid) ? session.currentToken(req) : '');
         }
         redirect(res, '/admin/users?ok=1');
@@ -706,7 +713,21 @@ async function handleRequestInner(req, res) {
           state.site.counterPosition = ['bottom-right', 'bottom-left', 'top-right', 'top-left'].indexOf(pos) !== -1 ? pos : 'bottom-right';
         }
         if (has('counterRefresh')) state.site.counterRefresh = Math.max(0, Number(body.get('counterRefresh')) || 0);
-        /* 邮件通知（SMTP） */
+        /* 邮件通知（SMTP）：先用待写入的值校验，避免校验失败时已改动内存状态 */
+        if (has('mailEnabled')) {
+          const mailOn = body.get('mailEnabled') === '1' ? '1' : '0';
+          const nextHost = has('smtpHost') ? String(body.get('smtpHost') || '').trim() : state.site.smtpHost;
+          const nextUser = has('smtpUser') ? String(body.get('smtpUser') || '').trim() : state.site.smtpUser;
+          const nextFrom = has('smtpFrom') ? String(body.get('smtpFrom') || '').trim() : state.site.smtpFrom;
+          if (mailOn === '1' && !nextHost) {
+            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写 SMTP 服务器', '', me));
+            return;
+          }
+          if (mailOn === '1' && !(nextFrom || nextUser)) {
+            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写发件人邮箱或 SMTP 账号', '', me));
+            return;
+          }
+        }
         if (has('mailEnabled')) state.site.mailEnabled = body.get('mailEnabled') === '1' ? '1' : '0';
         if (has('captchaEnabled')) state.site.captchaEnabled = body.get('captchaEnabled') === '1' ? '1' : '0';
         if (has('notifyComment')) state.site.notifyComment = body.get('notifyComment') === '0' ? '0' : '1';
@@ -721,16 +742,6 @@ async function handleRequestInner(req, res) {
         if (has('smtpFromName')) state.site.smtpFromName = String(body.get('smtpFromName') || '').trim();
         const newMailPass = String(body.get('smtpPass') || '');
         if (newMailPass) state.site.smtpPass = newMailPass;
-        if (has('mailEnabled') && state.site.mailEnabled === '1') {
-          if (!state.site.smtpHost) {
-            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写 SMTP 服务器', '', me));
-            return;
-          }
-          if (!(state.site.smtpFrom || state.site.smtpUser)) {
-            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写发件人邮箱或 SMTP 账号', '', me));
-            return;
-          }
-        }
         saveState();
         redirect(res, '/admin/settings');
       });
@@ -950,6 +961,7 @@ function handleComment(req, res) {
     const comment = {
       coid: coid,
       cid: cid,
+      uid: me ? me.uid : 0,
       author: author.slice(0, 40),
       mail: mail.slice(0, 120),
       url: url.slice(0, 200),

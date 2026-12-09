@@ -104,16 +104,23 @@ function clearSessionCookie() {
   return COOKIE + '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
 }
 
-/* 匿名访客的 CSRF：服务端登记 + cookie 绑定，避免全站共用一个固定值 */
+/* 匿名访客的 CSRF：服务端登记 + cookie 绑定，避免全站共用一个固定值。
+   同一请求内多次渲染表单只生成一次，否则页面里各表单 token 不一致，
+   浏览器仅保留最后一个 cookie，首次访问时部分表单会校验失败。 */
 function issueAnonymousCsrf(req, res) {
+  if (req && req.__fcCsrf) return req.__fcCsrf;
   const { state, saveState } = db();
   const token = parseCookies(req)[CSRF_COOKIE] || '';
-  if (token && state.anonymousCsrf[token] && state.anonymousCsrf[token] > Date.now()) return token;
+  if (token && state.anonymousCsrf[token] && state.anonymousCsrf[token] > Date.now()) {
+    if (req) req.__fcCsrf = token;
+    return token;
+  }
   const next = randomToken();
   state.anonymousCsrf[next] = Date.now() + CSRF_MAX_AGE * 1000;
   appendCookie(res, CSRF_COOKIE + '=' + next + '; Path=/; SameSite=Lax; Max-Age=' + CSRF_MAX_AGE);
   saveState();
   cleanup();
+  if (req) req.__fcCsrf = next;
   return next;
 }
 

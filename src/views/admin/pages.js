@@ -412,7 +412,7 @@ function adminEditor(post, error, user) {
     + '<form method="post" action="/admin/save">'
     + csrfInput()
     + (isNew ? '' : '<input type="hidden" name="cid" value="' + p.cid + '">')
-    + '<label>标题<input type="text" name="title" value="' + esc(p.title) + '" required></label>'
+    + '<label>标题<input type="text" id="title" name="title" value="' + esc(p.title) + '" required></label>'
     + '<div class="row"><label>位置<input type="text" name="location" value="' + esc(p.location || '') + '"></label></div>'
     + '<label>正文（支持 Markdown、HTML 与 [Music]/[Video]/[play] 短代码；[Music] 支持音频直链与 Meting API）</label>'
     + '<div class="md-editor"><div class="md-bar">'

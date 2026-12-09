@@ -665,16 +665,23 @@ function clearSessionCookie() {
   return COOKIE + '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
 }
 
-/* 匿名访客的 CSRF：服务端登记 + cookie 绑定，避免全站共用一个固定值 */
+/* 匿名访客的 CSRF：服务端登记 + cookie 绑定，避免全站共用一个固定值。
+   同一请求内多次渲染表单只生成一次，否则页面里各表单 token 不一致，
+   浏览器仅保留最后一个 cookie，首次访问时部分表单会校验失败。 */
 function issueAnonymousCsrf(req, res) {
+  if (req && req.__fcCsrf) return req.__fcCsrf;
   const { state, saveState } = db();
   const token = parseCookies(req)[CSRF_COOKIE] || '';
-  if (token && state.anonymousCsrf[token] && state.anonymousCsrf[token] > Date.now()) return token;
+  if (token && state.anonymousCsrf[token] && state.anonymousCsrf[token] > Date.now()) {
+    if (req) req.__fcCsrf = token;
+    return token;
+  }
   const next = randomToken();
   state.anonymousCsrf[next] = Date.now() + CSRF_MAX_AGE * 1000;
   appendCookie(res, CSRF_COOKIE + '=' + next + '; Path=/; SameSite=Lax; Max-Age=' + CSRF_MAX_AGE);
   saveState();
   cleanup();
+  if (req) req.__fcCsrf = next;
   return next;
 }
 
@@ -711,6 +718,8 @@ module.exports = {
 'use strict';
 
 function send(res, status, body, headers) {
+  /* 客户端已断开或响应已结束时直接放弃，避免向已销毁的 socket 写入 */
+  if (!res || res.destroyed || res.writableEnded) return;
   const h = Object.assign({ 'Content-Type': 'text/plain; charset=utf-8' }, headers || {});
   /* 渲染表单时 csrf() 可能已通过 setHeader 写入 cookie，这里合并后再输出 */
   if (res && !res.headersSent && typeof res.getHeaders === 'function') {
@@ -760,13 +769,22 @@ function parseCookies(req) {
 function readBody(req) {
   return new Promise(function (resolve) {
     let raw = '';
+    let done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      resolve(new URLSearchParams(raw));
+    }
     req.on('data', function (chunk) {
+      if (done) return;
       raw += chunk;
       if (raw.length > 1e6) raw = raw.slice(0, 1e6);
     });
-    req.on('end', function () {
-      resolve(new URLSearchParams(raw));
-    });
+    req.on('end', finish);
+    /* 客户端中断时也要结束 Promise，避免请求对象被长期挂起 */
+    req.on('aborted', finish);
+    req.on('close', finish);
+    req.on('error', finish);
   });
 }
 
@@ -2002,6 +2020,9 @@ async function handleRequestInner(req, res) {
         state.posts.forEach(function (p) {
           if (Number(p.uid) === Number(me.uid)) { p.author = nickname; p.mail = mail; }
         });
+        state.comments.forEach(function (c) {
+          if (Number(c.uid) === Number(me.uid)) { c.author = nickname; c.mail = mail; }
+        });
         saveState();
         redirect(res, '/admin/account?ok=1');
       });
@@ -2126,6 +2147,7 @@ async function handleRequestInner(req, res) {
         }
         target.nickname = nickname;
         target.mail = mail;
+        const prevRole = target.role;
         target.role = role;
         if (password) {
           const pwd = makeAdmin(password);
@@ -2135,8 +2157,11 @@ async function handleRequestInner(req, res) {
         state.posts.forEach(function (p) {
           if (Number(p.uid) === Number(target.uid)) { p.author = nickname; p.mail = mail; }
         });
+        state.comments.forEach(function (c) {
+          if (Number(c.uid) === Number(target.uid)) { c.author = nickname; c.mail = mail; }
+        });
         saveState();
-        if (password || (Number(target.uid) !== Number(me.uid) && target.role !== role)) {
+        if (password || (Number(target.uid) !== Number(me.uid) && prevRole !== role)) {
           session.deleteUserSessions(target.uid, Number(target.uid) === Number(me.uid) ? session.currentToken(req) : '');
         }
         redirect(res, '/admin/users?ok=1');
@@ -2252,7 +2277,21 @@ async function handleRequestInner(req, res) {
           state.site.counterPosition = ['bottom-right', 'bottom-left', 'top-right', 'top-left'].indexOf(pos) !== -1 ? pos : 'bottom-right';
         }
         if (has('counterRefresh')) state.site.counterRefresh = Math.max(0, Number(body.get('counterRefresh')) || 0);
-        /* 邮件通知（SMTP） */
+        /* 邮件通知（SMTP）：先用待写入的值校验，避免校验失败时已改动内存状态 */
+        if (has('mailEnabled')) {
+          const mailOn = body.get('mailEnabled') === '1' ? '1' : '0';
+          const nextHost = has('smtpHost') ? String(body.get('smtpHost') || '').trim() : state.site.smtpHost;
+          const nextUser = has('smtpUser') ? String(body.get('smtpUser') || '').trim() : state.site.smtpUser;
+          const nextFrom = has('smtpFrom') ? String(body.get('smtpFrom') || '').trim() : state.site.smtpFrom;
+          if (mailOn === '1' && !nextHost) {
+            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写 SMTP 服务器', '', me));
+            return;
+          }
+          if (mailOn === '1' && !(nextFrom || nextUser)) {
+            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写发件人邮箱或 SMTP 账号', '', me));
+            return;
+          }
+        }
         if (has('mailEnabled')) state.site.mailEnabled = body.get('mailEnabled') === '1' ? '1' : '0';
         if (has('captchaEnabled')) state.site.captchaEnabled = body.get('captchaEnabled') === '1' ? '1' : '0';
         if (has('notifyComment')) state.site.notifyComment = body.get('notifyComment') === '0' ? '0' : '1';
@@ -2267,16 +2306,6 @@ async function handleRequestInner(req, res) {
         if (has('smtpFromName')) state.site.smtpFromName = String(body.get('smtpFromName') || '').trim();
         const newMailPass = String(body.get('smtpPass') || '');
         if (newMailPass) state.site.smtpPass = newMailPass;
-        if (has('mailEnabled') && state.site.mailEnabled === '1') {
-          if (!state.site.smtpHost) {
-            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写 SMTP 服务器', '', me));
-            return;
-          }
-          if (!(state.site.smtpFrom || state.site.smtpUser)) {
-            htmlSend(res, adminSettingsPage('已开启邮件功能，请填写发件人邮箱或 SMTP 账号', '', me));
-            return;
-          }
-        }
         saveState();
         redirect(res, '/admin/settings');
       });
@@ -2496,6 +2525,7 @@ function handleComment(req, res) {
     const comment = {
       coid: coid,
       cid: cid,
+      uid: me ? me.uid : 0,
       author: author.slice(0, 40),
       mail: mail.slice(0, 120),
       url: url.slice(0, 200),
@@ -5529,6 +5559,8 @@ function m3u8Mode(url) {
   return 'none';
 }
 
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+
 async function fetchPlaylist(url) {
   const r = await fetchGuarded(url, {
     headers: {
@@ -5538,7 +5570,28 @@ async function fetchPlaylist(url) {
     signal: AbortSignal.timeout(60000)
   }, 5, 'm3u8 地址');
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  const content = await r.text();
+  const declared = Number(r.headers.get('content-length') || 0);
+  if (declared > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
+  let content = '';
+  if (r.body) {
+    const reader = r.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      size += step.value.length;
+      if (size > MAX_PLAYLIST_BYTES) {
+        try { await reader.cancel(); } catch (e) { /* 忽略 */ }
+        throw new Error('m3u8 内容过大');
+      }
+      chunks.push(Buffer.from(step.value));
+    }
+    content = Buffer.concat(chunks).toString('utf8');
+  } else {
+    content = await r.text();
+    if (Buffer.byteLength(content, 'utf8') > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
+  }
   if (content.indexOf('#EXTM3U') === -1) throw new Error('返回内容不是有效的 m3u8');
   return { content: content, url: r.url || url };
 }
@@ -7054,7 +7107,7 @@ function adminEditor(post, error, user) {
     + '<form method="post" action="/admin/save">'
     + csrfInput()
     + (isNew ? '' : '<input type="hidden" name="cid" value="' + p.cid + '">')
-    + '<label>标题<input type="text" name="title" value="' + esc(p.title) + '" required></label>'
+    + '<label>标题<input type="text" id="title" name="title" value="' + esc(p.title) + '" required></label>'
     + '<div class="row"><label>位置<input type="text" name="location" value="' + esc(p.location || '') + '"></label></div>'
     + '<label>正文（支持 Markdown、HTML 与 [Music]/[Video]/[play] 短代码；[Music] 支持音频直链与 Meting API）</label>'
     + '<div class="md-editor"><div class="md-bar">'
