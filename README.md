@@ -173,6 +173,54 @@ docker run -d -p 8000:8000 -v fc-data:/app/data friendcircle
 - `storage.json` 含数据库密码，权限应为 `600`，不要提交到仓库或放入公开目录
 - 后台「站点设置 → 数据存储」可查看当前生效的存储类型、配置来源与连接状态
 
+## 数据库结构
+
+当前为关系型分表结构（schema 版本 `1`，记录在 `fc_meta.schema_version`），SQLite / MySQL / PostgreSQL / Supabase 使用同一套表名与字段语义。业务实体整体以 JSON 文本存入 `data` 列，启动时读取并还原为内存数据，因此表结构稳定、字段演进不需要改表。
+
+### 数据表
+
+所有表统一使用 `fc_` 前缀，共 8 张：
+
+| 表名 | 主键 | 字段 | 说明 |
+| --- | --- | --- | --- |
+| `fc_meta` | `k` | `k`, `v` | 键值元数据：安装状态、计数、会话、限流、存储配置等 |
+| `fc_settings` | `k` | `k`, `v` | 站点设置，固定使用 `k='site'` |
+| `fc_users` | `uid` | `uid`, `username`, `mail`, `data` | 用户账号，`data` 为用户 JSON |
+| `fc_posts` | `cid` | `cid`, `created`, `updated`, `data` | 动态，`data` 为动态 JSON |
+| `fc_comments` | `coid` | `coid`, `cid`, `created`, `data` | 评论，`cid` 关联动态，`data` 为评论 JSON |
+| `fc_pages` | `slug` | `slug`, `data` | 独立页面，`data` 为页面 JSON |
+| `fc_likes` | `cid` | `cid`, `n` | 动态点赞数，`cid` 关联动态 |
+| `fc_visits` | `day` | `day`, `data` | 按日访问统计，`data` 为当日统计 JSON |
+
+索引：`fc_posts_created`（`fc_posts.created`）、`fc_comments_cid`（`fc_comments.cid`）。
+
+### `fc_meta` 键
+
+| 键 | 内容 |
+| --- | --- |
+| `schema_version` | 结构版本，当前固定为 `1`；不匹配时不会加载旧数据 |
+| `installed` | 是否已安装，`1` / `0` |
+| `nextUid` | 下一个用户 ID |
+| `counterTotal` | 总访问量 |
+| `likeVoters` | 点赞记录（JSON） |
+| `sessions` | 登录会话（JSON） |
+| `anonymousCsrf` | 匿名访客 CSRF 令牌（JSON） |
+| `rateBuckets` | 接口限流桶（JSON） |
+| `secret` | 会话签名密钥 |
+| `adminEnvHash` | 环境变量管理员密码的哈希 |
+| `storage` | 当前存储配置（JSON） |
+
+### 各数据库类型差异
+
+| 数据库 | 建表方式 | 字段类型 |
+| --- | --- | --- |
+| SQLite | 启动时自动执行 DDL | `TEXT` / `INTEGER` |
+| MySQL / MariaDB | 启动时自动执行 DDL | `VARCHAR(191)` / `LONGTEXT` / `INT` / `BIGINT`，`utf8mb4` |
+| PostgreSQL | 启动时自动执行 DDL | `text` / `integer` / `bigint` |
+| Supabase | 需预先在 SQL Editor 建表 | 与 PostgreSQL 一致，通过 REST 接口读写 `fc_*` 表 |
+
+Supabase 不会自动建表，安装前需先创建上述 8 张表；其余三种存储首次连接时自动补建。升级到不兼容的新结构时，`schema_version` 会递增，旧表数据不会被自动迁移。
+
 ## 静态资源说明
 
 - **本地图片**：`public/assets/img/` 提供默认头像、封面、favicon 与登录背景，缺失时页面有内联 SVG 或渐变回退
