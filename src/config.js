@@ -11,7 +11,7 @@ const DATA_DB = path.join(DATA_DIR, 'data.db');
 const PORT = Number(process.env.PORT || 8000);
 const PAGE_SIZE = 4;
 const ENV_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const BUILD = '2.0.0';
+const BUILD = '2.1.0';
 const APP_VER = (() => {
   try { return String(Math.floor(fs.statSync(path.join(PUBLIC, 'app.min.js')).mtimeMs)); } catch (e) { return '1'; }
 })();
