@@ -479,9 +479,9 @@ function emptyState() {
       registerEnabled: '0',
       counterPosition: 'bottom-right',
       counterRefresh: 0,
-      libSource: 'cdn',
-      libNpmBase: 'https://registry.npmmirror.com',
-      libBootBase: 'https://cdn.bootcdn.net/ajax/libs',
+      libSource: 'jsdelivr',
+      libCdnBase: '',
+      libCdnFlavor: 'jsdelivr',
       mailEnabled: '0',
       captchaEnabled: '0',
       notifyComment: '1',
@@ -1586,7 +1586,7 @@ const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
 const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
-const { BOOT_DEFAULT, NPM_DEFAULT, normalizeBase, normalizeSource } = require('./libCdn');
+const { CDN_DEFAULTS, normalizeBase, normalizeFlavor, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
 const { linkBlank, mediaParse, momentText } = require('./media');
@@ -2291,10 +2291,12 @@ async function handleRequestInner(req, res) {
           state.site.counterPosition = ['bottom-right', 'bottom-left', 'top-right', 'top-left'].indexOf(pos) !== -1 ? pos : 'bottom-right';
         }
         if (has('counterRefresh')) state.site.counterRefresh = Math.max(0, Number(body.get('counterRefresh')) || 0);
-        /* 前端库来源：本地 / 默认 CDN / 自定义 CDN（两个根地址分别对应 npmmirror 与 BootCDN 风格路径） */
+        /* 前端库来源：jsDelivr / cdnjs / 本地 / 自定义 CDN（自定义只需一个根地址 + 路径格式） */
         if (has('libSource')) state.site.libSource = normalizeSource(body.get('libSource'));
-        if (has('libNpmBase')) state.site.libNpmBase = normalizeBase(body.get('libNpmBase'), NPM_DEFAULT);
-        if (has('libBootBase')) state.site.libBootBase = normalizeBase(body.get('libBootBase'), BOOT_DEFAULT);
+        if (has('libCdnFlavor')) state.site.libCdnFlavor = normalizeFlavor(body.get('libCdnFlavor'));
+        if (has('libCdnBase')) {
+          state.site.libCdnBase = normalizeBase(body.get('libCdnBase'), CDN_DEFAULTS[normalizeFlavor(state.site.libCdnFlavor)]);
+        }
         /* 邮件通知（SMTP）：先用待写入的值校验，避免校验失败时已改动内存状态 */
         if (has('mailEnabled')) {
           const mailOn = body.get('mailEnabled') === '1' ? '1' : '0';
@@ -3785,29 +3787,84 @@ module.exports = {
 "src/libCdn.js": function (module, exports, require) {
 'use strict';
 
-/* 前端静态库来源：默认 npmmirror + BootCDN，可切换为站点本地文件或自定义 CDN */
+/* 前端静态库来源：统一 CDN（jsDelivr / cdnjs）、本地文件或自定义 CDN */
 const { opt } = require('./site');
 
-const NPM_DEFAULT = 'https://registry.npmmirror.com';
-const BOOT_DEFAULT = 'https://cdn.bootcdn.net/ajax/libs';
+const CDN_DEFAULTS = {
+  jsdelivr: 'https://cdn.jsdelivr.net/npm',
+  cdnjs: 'https://cdnjs.cloudflare.com/ajax/libs'
+};
+const FLAVORS = ['jsdelivr', 'cdnjs'];
+const SOURCES = ['jsdelivr', 'cdnjs', 'local', 'custom'];
 const LOCAL_BASE = '/assets/lib';
-const SOURCES = ['cdn', 'local', 'custom'];
 
-/* path 均不含协议与主机，便于整体替换根地址；bootFirst 的库默认走 BootCDN */
+/* 每种 CDN 只需一个根地址；路径按各自的包目录格式书写 */
 const LIBS = {
-  aplayerCss: { npm: '/aplayer/1.10.1/files/dist/APlayer.min.css', local: '/aplayer.min.css' },
-  aplayerJs: { npm: '/aplayer/1.10.1/files/dist/APlayer.min.js', local: '/aplayer.min.js' },
-  artplayer: { npm: '/artplayer/5.2.3/files/dist/artplayer.js', local: '/artplayer.min.js' },
-  md5: { npm: '/blueimp-md5/2.19.0/files/js/md5.min.js', local: '/md5.min.js' },
-  prismCss: { npm: '/prismjs/1.29.0/files/plugins/line-numbers/prism-line-numbers.min.css', local: '/prism/plugins/line-numbers/prism-line-numbers.min.css' },
-  prismCore: { npm: '/prismjs/1.29.0/files/components/prism-core.min.js', local: '/prism/components/prism-core.min.js' },
-  prismAutoloader: { npm: '/prismjs/1.29.0/files/plugins/autoloader/prism-autoloader.min.js', local: '/prism/plugins/autoloader/prism-autoloader.min.js' },
-  prismLanguages: { npm: '/prismjs/1.29.0/files/components/', local: '/prism/components/' },
-  prismLineNumbers: { npm: '/prismjs/1.29.0/files/plugins/line-numbers/prism-line-numbers.min.js', local: '/prism/plugins/line-numbers/prism-line-numbers.min.js' },
-  prismToolbar: { npm: '/prismjs/1.29.0/files/plugins/toolbar/prism-toolbar.min.js', local: '/prism/plugins/toolbar/prism-toolbar.min.js' },
-  prismCopy: { npm: '/prismjs/1.29.0/files/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js', local: '/prism/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js' },
-  hls: { npm: '/hls.js/1.6.15/files/dist/hls.min.js', local: '/hls.min.js' },
-  dash: { npm: '/dashjs/4.7.4/files/dist/dash.all.min.js', boot: '/dashjs/4.7.4/dash.all.min.js', local: '/dash.all.min.js', bootFirst: true }
+  aplayerCss: {
+    jsdelivr: '/aplayer@1.10.1/dist/APlayer.min.css',
+    cdnjs: '/aplayer/1.10.1/APlayer.min.css',
+    local: '/aplayer.min.css'
+  },
+  aplayerJs: {
+    jsdelivr: '/aplayer@1.10.1/dist/APlayer.min.js',
+    cdnjs: '/aplayer/1.10.1/APlayer.min.js',
+    local: '/aplayer.min.js'
+  },
+  artplayer: {
+    jsdelivr: '/artplayer@5.2.3/dist/artplayer.js',
+    cdnjs: '/artplayer/5.2.3/artplayer.js',
+    local: '/artplayer.min.js'
+  },
+  md5: {
+    jsdelivr: '/blueimp-md5@2.19.0/js/md5.min.js',
+    cdnjs: '/blueimp-md5/2.19.0/js/md5.min.js',
+    local: '/md5.min.js'
+  },
+  prismCss: {
+    jsdelivr: '/prismjs@1.29.0/plugins/line-numbers/prism-line-numbers.min.css',
+    cdnjs: '/prism/1.29.0/plugins/line-numbers/prism-line-numbers.min.css',
+    local: '/prism/plugins/line-numbers/prism-line-numbers.min.css'
+  },
+  prismCore: {
+    jsdelivr: '/prismjs@1.29.0/components/prism-core.min.js',
+    cdnjs: '/prism/1.29.0/components/prism-core.min.js',
+    local: '/prism/components/prism-core.min.js'
+  },
+  prismAutoloader: {
+    jsdelivr: '/prismjs@1.29.0/plugins/autoloader/prism-autoloader.min.js',
+    cdnjs: '/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js',
+    local: '/prism/plugins/autoloader/prism-autoloader.min.js'
+  },
+  prismLanguages: {
+    jsdelivr: '/prismjs@1.29.0/components/',
+    cdnjs: '/prism/1.29.0/components/',
+    local: '/prism/components/'
+  },
+  prismLineNumbers: {
+    jsdelivr: '/prismjs@1.29.0/plugins/line-numbers/prism-line-numbers.min.js',
+    cdnjs: '/prism/1.29.0/plugins/line-numbers/prism-line-numbers.min.js',
+    local: '/prism/plugins/line-numbers/prism-line-numbers.min.js'
+  },
+  prismToolbar: {
+    jsdelivr: '/prismjs@1.29.0/plugins/toolbar/prism-toolbar.min.js',
+    cdnjs: '/prism/1.29.0/plugins/toolbar/prism-toolbar.min.js',
+    local: '/prism/plugins/toolbar/prism-toolbar.min.js'
+  },
+  prismCopy: {
+    jsdelivr: '/prismjs@1.29.0/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js',
+    cdnjs: '/prism/1.29.0/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js',
+    local: '/prism/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js'
+  },
+  hls: {
+    jsdelivr: '/hls.js@1.6.15/dist/hls.min.js',
+    cdnjs: '/hls.js/1.6.15/hls.min.js',
+    local: '/hls.min.js'
+  },
+  dash: {
+    jsdelivr: '/dashjs@4.7.4/dist/dash.all.min.js',
+    cdnjs: '/dashjs/4.7.4/dash.all.min.js',
+    local: '/dash.all.min.js'
+  }
 };
 
 /* 只接受 http(s) 绝对地址或同源相对路径，避免把恶意内容拼进页面脚本 */
@@ -3820,22 +3877,26 @@ function normalizeBase(value, fallback) {
 
 function normalizeSource(value) {
   const v = String(value == null ? '' : value).trim();
-  return SOURCES.indexOf(v) !== -1 ? v : 'cdn';
+  /* 兼容旧配置：原 cdn（npmmirror + BootCDN）迁移到统一的 jsDelivr */
+  if (v === 'cdn') return 'jsdelivr';
+  return SOURCES.indexOf(v) !== -1 ? v : 'jsdelivr';
+}
+
+function normalizeFlavor(value) {
+  const v = String(value == null ? '' : value).trim();
+  return FLAVORS.indexOf(v) !== -1 ? v : 'jsdelivr';
 }
 
 function libUrl(key) {
   const item = LIBS[key];
   if (!item) return '';
-  const source = normalizeSource(opt('libSource', 'cdn'));
-  if (source === 'local') return LOCAL_BASE + (item.local || '');
-  const useBoot = !!item.bootFirst;
+  const source = normalizeSource(opt('libSource', 'jsdelivr'));
+  if (source === 'local') return LOCAL_BASE + item.local;
+  const flavor = source === 'cdnjs' ? 'cdnjs' : (source === 'custom' ? normalizeFlavor(opt('libCdnFlavor', 'jsdelivr')) : 'jsdelivr');
   const root = source === 'custom'
-    ? (useBoot
-      ? normalizeBase(opt('libBootBase', ''), BOOT_DEFAULT)
-      : normalizeBase(opt('libNpmBase', ''), NPM_DEFAULT))
-    : (useBoot ? BOOT_DEFAULT : NPM_DEFAULT);
-  const path = useBoot && item.boot ? item.boot : item.npm;
-  return root + path;
+    ? normalizeBase(opt('libCdnBase', ''), CDN_DEFAULTS[flavor])
+    : CDN_DEFAULTS[flavor];
+  return root + item[flavor];
 }
 
 /* 供 app.min.js 按需加载 hls.js / dash.js 使用 */
@@ -3844,13 +3905,14 @@ function libUrls() {
 }
 
 module.exports = {
-  NPM_DEFAULT,
-  BOOT_DEFAULT,
+  CDN_DEFAULTS,
+  FLAVORS,
   LOCAL_BASE,
   SOURCES,
   LIBS,
   normalizeBase,
   normalizeSource,
+  normalizeFlavor,
   libUrl,
   libUrls
 };
@@ -6803,7 +6865,7 @@ module.exports = {
 
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
-const { BOOT_DEFAULT, NPM_DEFAULT } = require('../../libCdn');
+const { CDN_DEFAULTS, normalizeFlavor, normalizeSource } = require('../../libCdn');
 const { opt, siteLogo } = require('../../site');
 const { state } = require('../../state');
 const { getStorage, getStorageNote, getStorageReady, storageFromEnv } = require('../../storage/index');
@@ -7137,24 +7199,33 @@ function adminSettingsPage(error, ok, user) {
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
 
+  const libSource = normalizeSource(opt('libSource', 'jsdelivr'));
+  const libFlavor = normalizeFlavor(opt('libCdnFlavor', 'jsdelivr'));
   html += '<div class="card"><h2>前端库来源</h2><form method="post" action="/admin/settings">'
     + csrfInput()
-    + '<p class="muted" style="margin:0 0 12px">控制 APlayer、ArtPlayer、Prism、md5、hls.js、dash.js 等前端库从何处加载。默认使用 npmmirror + BootCDN；选择本地时读取 /assets/lib/ 下的文件。</p>'
+    + '<p class="muted" style="margin:0 0 12px">控制 APlayer、ArtPlayer、Prism、md5、hls.js、dash.js 等前端库从何处加载。默认 jsDelivr，也可切换 cdnjs、本地或自定义 CDN；本地读取 /assets/lib/ 下的文件。</p>'
     + '<label>加载方式<select id="fcLibSource" name="libSource">'
     + [
-      ['cdn', 'CDN（npmmirror + BootCDN，默认）'],
+      ['jsdelivr', 'jsDelivr（默认）'],
+      ['cdnjs', 'cdnjs'],
       ['local', '本地（/assets/lib/）'],
       ['custom', '自定义 CDN']
     ].map(function (pair) {
-      return '<option value="' + pair[0] + '"' + (opt('libSource', 'cdn') === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+      return '<option value="' + pair[0] + '"' + (libSource === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
     }).join('') + '</select></label>'
-    + '<div id="fcLibBases"' + (opt('libSource', 'cdn') === 'custom' ? '' : ' hidden') + '>'
-    + '<div class="row"><label>npm 风格根地址<input type="text" name="libNpmBase" value="' + esc(opt('libNpmBase', NPM_DEFAULT)) + '" placeholder="' + esc(NPM_DEFAULT) + '"></label>'
-    + '<label>BootCDN 风格根地址（dash.js）<input type="text" name="libBootBase" value="' + esc(opt('libBootBase', BOOT_DEFAULT)) + '" placeholder="' + esc(BOOT_DEFAULT) + '"></label></div>'
-    + '<p class="muted" style="margin:-4px 0 12px">自定义 CDN 时填写根地址（不含末尾 /），分别对应 npmmirror 与 BootCDN 的路径格式；留空则使用默认值。</p>'
+    + '<div id="fcLibCustom"' + (libSource === 'custom' ? '' : ' hidden') + '>'
+    + '<div class="row"><label>路径格式<select id="fcLibFlavor" name="libCdnFlavor">'
+    + [
+      ['jsdelivr', 'jsDelivr（npm 包路径）'],
+      ['cdnjs', 'cdnjs（/ajax/libs 路径）']
+    ].map(function (pair) {
+      return '<option value="' + pair[0] + '"' + (libFlavor === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+    }).join('') + '</select></label>'
+    + '<label>自定义根地址<input type="text" name="libCdnBase" value="' + esc(opt('libCdnBase', '')) + '" placeholder="' + esc(CDN_DEFAULTS[libFlavor]) + '"></label></div>'
+    + '<p class="muted" style="margin:-4px 0 12px">根地址不含末尾 /，留空则使用所选格式的默认地址。</p>'
     + '</div>'
     + '<button class="btn" type="submit">保存前端库设置</button></form>'
-    + '<script>(function(){var s=document.getElementById("fcLibSource"),b=document.getElementById("fcLibBases");if(!s||!b)return;s.addEventListener("change",function(){b.hidden=s.value!=="custom";});})();</script></div>';
+    + '<script>(function(){var s=document.getElementById("fcLibSource"),b=document.getElementById("fcLibCustom");if(!s||!b)return;s.addEventListener("change",function(){b.hidden=s.value!=="custom";});})();</script></div>';
 
   html += '<div class="card"><h2>视频与采集</h2><form method="post" action="/admin/settings">'
     + csrfInput()

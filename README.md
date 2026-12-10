@@ -103,9 +103,9 @@ DOUYIN_COOKIE=
 
 - 视频采集默认关闭，需在后台开启并填写采集 API（苹果 CMS 风格 `ac=detail&wd=&pg=`）
 - 前端库来源：
-  - `CDN`（默认）：npmmirror 加载 APlayer / ArtPlayer / Prism / md5 / hls.js，BootCDN 加载 dash.js
+  - `jsDelivr`（默认）或 `cdnjs`：统一 CDN 加载全部前端库
   - `本地`：读取 `public/assets/lib/`，适用于离线部署
-  - `自定义 CDN`：填写 npm 风格与 BootCDN 风格根地址（不含末尾 `/`），留空使用默认值
+  - `自定义 CDN`：填写一个根地址并选择路径格式（jsDelivr / cdnjs），根地址不含末尾 `/`，留空使用默认值
 - 切换前端库来源后立即生效，无需重新构建
 
 ## 短代码与音乐
