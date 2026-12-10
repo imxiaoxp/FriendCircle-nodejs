@@ -479,6 +479,9 @@ function emptyState() {
       registerEnabled: '0',
       counterPosition: 'bottom-right',
       counterRefresh: 0,
+      libSource: 'cdn',
+      libNpmBase: 'https://registry.npmmirror.com',
+      libBootBase: 'https://cdn.bootcdn.net/ajax/libs',
       mailEnabled: '0',
       captchaEnabled: '0',
       notifyComment: '1',
@@ -1583,6 +1586,7 @@ const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
 const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
+const { BOOT_DEFAULT, NPM_DEFAULT, normalizeBase, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
 const { linkBlank, mediaParse, momentText } = require('./media');
@@ -2287,6 +2291,10 @@ async function handleRequestInner(req, res) {
           state.site.counterPosition = ['bottom-right', 'bottom-left', 'top-right', 'top-left'].indexOf(pos) !== -1 ? pos : 'bottom-right';
         }
         if (has('counterRefresh')) state.site.counterRefresh = Math.max(0, Number(body.get('counterRefresh')) || 0);
+        /* 前端库来源：本地 / 默认 CDN / 自定义 CDN（两个根地址分别对应 npmmirror 与 BootCDN 风格路径） */
+        if (has('libSource')) state.site.libSource = normalizeSource(body.get('libSource'));
+        if (has('libNpmBase')) state.site.libNpmBase = normalizeBase(body.get('libNpmBase'), NPM_DEFAULT);
+        if (has('libBootBase')) state.site.libBootBase = normalizeBase(body.get('libBootBase'), BOOT_DEFAULT);
         /* 邮件通知（SMTP）：先用待写入的值校验，避免校验失败时已改动内存状态 */
         if (has('mailEnabled')) {
           const mailOn = body.get('mailEnabled') === '1' ? '1' : '0';
@@ -3771,6 +3779,80 @@ module.exports = {
   loadOwo,
   owoReplace,
   commentText
+};
+
+},
+"src/libCdn.js": function (module, exports, require) {
+'use strict';
+
+/* 前端静态库来源：默认 npmmirror + BootCDN，可切换为站点本地文件或自定义 CDN */
+const { opt } = require('./site');
+
+const NPM_DEFAULT = 'https://registry.npmmirror.com';
+const BOOT_DEFAULT = 'https://cdn.bootcdn.net/ajax/libs';
+const LOCAL_BASE = '/assets/lib';
+const SOURCES = ['cdn', 'local', 'custom'];
+
+/* path 均不含协议与主机，便于整体替换根地址；bootFirst 的库默认走 BootCDN */
+const LIBS = {
+  aplayerCss: { npm: '/aplayer/1.10.1/files/dist/APlayer.min.css', local: '/aplayer.min.css' },
+  aplayerJs: { npm: '/aplayer/1.10.1/files/dist/APlayer.min.js', local: '/aplayer.min.js' },
+  artplayer: { npm: '/artplayer/5.2.3/files/dist/artplayer.js', local: '/artplayer.min.js' },
+  md5: { npm: '/blueimp-md5/2.19.0/files/js/md5.min.js', local: '/md5.min.js' },
+  prismCss: { npm: '/prismjs/1.29.0/files/plugins/line-numbers/prism-line-numbers.min.css', local: '/prism/plugins/line-numbers/prism-line-numbers.min.css' },
+  prismCore: { npm: '/prismjs/1.29.0/files/components/prism-core.min.js', local: '/prism/components/prism-core.min.js' },
+  prismAutoloader: { npm: '/prismjs/1.29.0/files/plugins/autoloader/prism-autoloader.min.js', local: '/prism/plugins/autoloader/prism-autoloader.min.js' },
+  prismLanguages: { npm: '/prismjs/1.29.0/files/components/', local: '/prism/components/' },
+  prismLineNumbers: { npm: '/prismjs/1.29.0/files/plugins/line-numbers/prism-line-numbers.min.js', local: '/prism/plugins/line-numbers/prism-line-numbers.min.js' },
+  prismToolbar: { npm: '/prismjs/1.29.0/files/plugins/toolbar/prism-toolbar.min.js', local: '/prism/plugins/toolbar/prism-toolbar.min.js' },
+  prismCopy: { npm: '/prismjs/1.29.0/files/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js', local: '/prism/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js' },
+  hls: { npm: '/hls.js/1.6.15/files/dist/hls.min.js', local: '/hls.min.js' },
+  dash: { npm: '/dashjs/4.7.4/files/dist/dash.all.min.js', boot: '/dashjs/4.7.4/dash.all.min.js', local: '/dash.all.min.js', bootFirst: true }
+};
+
+/* 只接受 http(s) 绝对地址或同源相对路径，避免把恶意内容拼进页面脚本 */
+function normalizeBase(value, fallback) {
+  let s = String(value == null ? '' : value).trim();
+  if (!s) return fallback;
+  if (!/^(https?:\/\/[^\s"'<>\\]+|\/[^\s"'<>\\]*)$/i.test(s)) return fallback;
+  return s.replace(/\/+$/, '');
+}
+
+function normalizeSource(value) {
+  const v = String(value == null ? '' : value).trim();
+  return SOURCES.indexOf(v) !== -1 ? v : 'cdn';
+}
+
+function libUrl(key) {
+  const item = LIBS[key];
+  if (!item) return '';
+  const source = normalizeSource(opt('libSource', 'cdn'));
+  if (source === 'local') return LOCAL_BASE + (item.local || '');
+  const useBoot = !!item.bootFirst;
+  const root = source === 'custom'
+    ? (useBoot
+      ? normalizeBase(opt('libBootBase', ''), BOOT_DEFAULT)
+      : normalizeBase(opt('libNpmBase', ''), NPM_DEFAULT))
+    : (useBoot ? BOOT_DEFAULT : NPM_DEFAULT);
+  const path = useBoot && item.boot ? item.boot : item.npm;
+  return root + path;
+}
+
+/* 供 app.min.js 按需加载 hls.js / dash.js 使用 */
+function libUrls() {
+  return { hls: libUrl('hls'), dash: libUrl('dash') };
+}
+
+module.exports = {
+  NPM_DEFAULT,
+  BOOT_DEFAULT,
+  LOCAL_BASE,
+  SOURCES,
+  LIBS,
+  normalizeBase,
+  normalizeSource,
+  libUrl,
+  libUrls
 };
 
 },
@@ -6721,6 +6803,7 @@ module.exports = {
 
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
+const { BOOT_DEFAULT, NPM_DEFAULT } = require('../../libCdn');
 const { opt, siteLogo } = require('../../site');
 const { state } = require('../../state');
 const { getStorage, getStorageNote, getStorageReady, storageFromEnv } = require('../../storage/index');
@@ -7053,6 +7136,25 @@ function adminSettingsPage(error, ok, user) {
     }).join('') + '</select></label>'
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
+
+  html += '<div class="card"><h2>前端库来源</h2><form method="post" action="/admin/settings">'
+    + csrfInput()
+    + '<p class="muted" style="margin:0 0 12px">控制 APlayer、ArtPlayer、Prism、md5、hls.js、dash.js 等前端库从何处加载。默认使用 npmmirror + BootCDN；选择本地时读取 /assets/lib/ 下的文件。</p>'
+    + '<label>加载方式<select id="fcLibSource" name="libSource">'
+    + [
+      ['cdn', 'CDN（npmmirror + BootCDN，默认）'],
+      ['local', '本地（/assets/lib/）'],
+      ['custom', '自定义 CDN']
+    ].map(function (pair) {
+      return '<option value="' + pair[0] + '"' + (opt('libSource', 'cdn') === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+    }).join('') + '</select></label>'
+    + '<div id="fcLibBases"' + (opt('libSource', 'cdn') === 'custom' ? '' : ' hidden') + '>'
+    + '<div class="row"><label>npm 风格根地址<input type="text" name="libNpmBase" value="' + esc(opt('libNpmBase', NPM_DEFAULT)) + '" placeholder="' + esc(NPM_DEFAULT) + '"></label>'
+    + '<label>BootCDN 风格根地址（dash.js）<input type="text" name="libBootBase" value="' + esc(opt('libBootBase', BOOT_DEFAULT)) + '" placeholder="' + esc(BOOT_DEFAULT) + '"></label></div>'
+    + '<p class="muted" style="margin:-4px 0 12px">自定义 CDN 时填写根地址（不含末尾 /），分别对应 npmmirror 与 BootCDN 的路径格式；留空则使用默认值。</p>'
+    + '</div>'
+    + '<button class="btn" type="submit">保存前端库设置</button></form>'
+    + '<script>(function(){var s=document.getElementById("fcLibSource"),b=document.getElementById("fcLibBases");if(!s||!b)return;s.addEventListener("change",function(){b.hidden=s.value!=="custom";});})();</script></div>';
 
   html += '<div class="card"><h2>视频与采集</h2><form method="post" action="/admin/settings">'
     + csrfInput()
@@ -7561,13 +7663,10 @@ module.exports = {
 
 const { isAdmin } = require('../auth');
 const { APP_VER, STYLE_VER } = require('../config');
+const { libUrl, libUrls } = require('../libCdn');
 const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, siteLogo } = require('../site');
 const { counterStats } = require('../stats');
 const { esc, md5 } = require('../utils');
-
-/* 前端静态库统一走国内 npmmirror 源 */
-const NPM_CDN = 'https://registry.npmmirror.com';
-const PRISM_CDN = NPM_CDN + '/prismjs/1.29.0/files';
 
 function coverHtml(isAdmin) {
   const cover = opt('cover', '/assets/img/cover.jpg');
@@ -7664,7 +7763,7 @@ function shell(opts) {
     + '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">\n'
     + '<title>' + esc(title) + '</title>\n'
     + '<link rel="icon" href="' + esc(siteLogo()) + '">\n'
-    + '<link rel="stylesheet" href="' + NPM_CDN + '/aplayer/1.10.1/files/dist/APlayer.min.css">\n'
+    + '<link rel="stylesheet" href="' + esc(libUrl('aplayerCss')) + '">\n'
     + '<script>(function(){var mode=' + JSON.stringify(opt('darkMode', 'auto')) + ';try{var saved=localStorage.getItem("fc-theme-mode");var dark;if(mode==="dark"){dark=true;}else if(mode==="light"){dark=false;}else{dark=saved?saved==="dark":(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}if(dark)document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();</script>\n'
     + '<link rel="stylesheet" href="/style.min.css?v=' + STYLE_VER + '">\n'
     + '<style>.fc-text p{margin:.45em 0}.fc-text>:first-child{margin-top:0}.fc-text>:last-child{margin-bottom:0}'
@@ -7685,13 +7784,13 @@ function shell(opts) {
     + '.fc-footnotes{margin-top:1.2em;padding-top:.8em;border-top:1px dashed rgba(127,127,127,.35);font-size:.88em;color:var(--texths)}'
     + '.fc-footnotes h4{font-size:.95em;margin:0 0 .4em}.fc-footnotes ol{padding-left:1.4em;margin:0}.fc-footnotes li{margin:.25em 0}'
     + '.fc-fn-ref{font-size:.75em;line-height:0;vertical-align:super}.fc-fn-ref a{text-decoration:none}.fc-fn-back{text-decoration:none;margin-left:4px}</style>\n'
-    + '<link rel="stylesheet" href="' + PRISM_CDN + '/plugins/line-numbers/prism-line-numbers.min.css">\n'
-    + '<script src="' + PRISM_CDN + '/components/prism-core.min.js"></script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/autoloader/prism-autoloader.min.js"></script>\n'
-    + '<script>Prism.plugins.autoloader.languages_path = "' + PRISM_CDN + '/components/";</script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/line-numbers/prism-line-numbers.min.js"></script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/toolbar/prism-toolbar.min.js"></script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js"></script>\n'
+    + '<link rel="stylesheet" href="' + esc(libUrl('prismCss')) + '">\n'
+    + '<script src="' + esc(libUrl('prismCore')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('prismAutoloader')) + '"></script>\n'
+    + '<script>Prism.plugins.autoloader.languages_path = ' + JSON.stringify(libUrl('prismLanguages')).replace(/</g, '\\u003c') + ';</script>\n'
+    + '<script src="' + esc(libUrl('prismLineNumbers')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('prismToolbar')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('prismCopy')) + '"></script>\n'
     + '</head>\n<body>\n<div class="centent">\n<main class="fc-page">\n'
     + coverHtml(!!opts.admin)
     + (opts.body || '')
@@ -7713,9 +7812,10 @@ function shell(opts) {
     + '<button class="fc-search-close" type="button" aria-label="关闭">&times;</button></form></div>\n'
     + '<script>window.fcPjaxEnabled = true;</script>\n'
     + '<script>window.fcVideoAuto = true;</script>\n'
-    + '<script src="' + NPM_CDN + '/aplayer/1.10.1/files/dist/APlayer.min.js"></script>\n'
-    + '<script src="' + NPM_CDN + '/artplayer/5.2.3/files/dist/artplayer.js"></script>\n'
-    + '<script src="' + NPM_CDN + '/blueimp-md5/2.19.0/files/js/md5.min.js"></script>\n'
+    + '<script src="' + esc(libUrl('aplayerJs')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('artplayer')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
+    + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
     + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
     + '</body>\n</html>';
 }
@@ -7729,7 +7829,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/renderCache.js":{},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./http":"src/http.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/renderCache.js":{},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

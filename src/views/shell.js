@@ -2,13 +2,10 @@
 
 const { isAdmin } = require('../auth');
 const { APP_VER, STYLE_VER } = require('../config');
+const { libUrl, libUrls } = require('../libCdn');
 const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, siteLogo } = require('../site');
 const { counterStats } = require('../stats');
 const { esc, md5 } = require('../utils');
-
-/* 前端静态库统一走国内 npmmirror 源 */
-const NPM_CDN = 'https://registry.npmmirror.com';
-const PRISM_CDN = NPM_CDN + '/prismjs/1.29.0/files';
 
 function coverHtml(isAdmin) {
   const cover = opt('cover', '/assets/img/cover.jpg');
@@ -105,7 +102,7 @@ function shell(opts) {
     + '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">\n'
     + '<title>' + esc(title) + '</title>\n'
     + '<link rel="icon" href="' + esc(siteLogo()) + '">\n'
-    + '<link rel="stylesheet" href="' + NPM_CDN + '/aplayer/1.10.1/files/dist/APlayer.min.css">\n'
+    + '<link rel="stylesheet" href="' + esc(libUrl('aplayerCss')) + '">\n'
     + '<script>(function(){var mode=' + JSON.stringify(opt('darkMode', 'auto')) + ';try{var saved=localStorage.getItem("fc-theme-mode");var dark;if(mode==="dark"){dark=true;}else if(mode==="light"){dark=false;}else{dark=saved?saved==="dark":(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}if(dark)document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();</script>\n'
     + '<link rel="stylesheet" href="/style.min.css?v=' + STYLE_VER + '">\n'
     + '<style>.fc-text p{margin:.45em 0}.fc-text>:first-child{margin-top:0}.fc-text>:last-child{margin-bottom:0}'
@@ -126,13 +123,13 @@ function shell(opts) {
     + '.fc-footnotes{margin-top:1.2em;padding-top:.8em;border-top:1px dashed rgba(127,127,127,.35);font-size:.88em;color:var(--texths)}'
     + '.fc-footnotes h4{font-size:.95em;margin:0 0 .4em}.fc-footnotes ol{padding-left:1.4em;margin:0}.fc-footnotes li{margin:.25em 0}'
     + '.fc-fn-ref{font-size:.75em;line-height:0;vertical-align:super}.fc-fn-ref a{text-decoration:none}.fc-fn-back{text-decoration:none;margin-left:4px}</style>\n'
-    + '<link rel="stylesheet" href="' + PRISM_CDN + '/plugins/line-numbers/prism-line-numbers.min.css">\n'
-    + '<script src="' + PRISM_CDN + '/components/prism-core.min.js"></script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/autoloader/prism-autoloader.min.js"></script>\n'
-    + '<script>Prism.plugins.autoloader.languages_path = "' + PRISM_CDN + '/components/";</script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/line-numbers/prism-line-numbers.min.js"></script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/toolbar/prism-toolbar.min.js"></script>\n'
-    + '<script src="' + PRISM_CDN + '/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js"></script>\n'
+    + '<link rel="stylesheet" href="' + esc(libUrl('prismCss')) + '">\n'
+    + '<script src="' + esc(libUrl('prismCore')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('prismAutoloader')) + '"></script>\n'
+    + '<script>Prism.plugins.autoloader.languages_path = ' + JSON.stringify(libUrl('prismLanguages')).replace(/</g, '\\u003c') + ';</script>\n'
+    + '<script src="' + esc(libUrl('prismLineNumbers')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('prismToolbar')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('prismCopy')) + '"></script>\n'
     + '</head>\n<body>\n<div class="centent">\n<main class="fc-page">\n'
     + coverHtml(!!opts.admin)
     + (opts.body || '')
@@ -154,9 +151,10 @@ function shell(opts) {
     + '<button class="fc-search-close" type="button" aria-label="关闭">&times;</button></form></div>\n'
     + '<script>window.fcPjaxEnabled = true;</script>\n'
     + '<script>window.fcVideoAuto = true;</script>\n'
-    + '<script src="' + NPM_CDN + '/aplayer/1.10.1/files/dist/APlayer.min.js"></script>\n'
-    + '<script src="' + NPM_CDN + '/artplayer/5.2.3/files/dist/artplayer.js"></script>\n'
-    + '<script src="' + NPM_CDN + '/blueimp-md5/2.19.0/files/js/md5.min.js"></script>\n'
+    + '<script src="' + esc(libUrl('aplayerJs')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('artplayer')) + '"></script>\n'
+    + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
+    + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
     + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
     + '</body>\n</html>';
 }

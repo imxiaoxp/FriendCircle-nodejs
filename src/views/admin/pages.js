@@ -2,6 +2,7 @@
 
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
+const { BOOT_DEFAULT, NPM_DEFAULT } = require('../../libCdn');
 const { opt, siteLogo } = require('../../site');
 const { state } = require('../../state');
 const { getStorage, getStorageNote, getStorageReady, storageFromEnv } = require('../../storage/index');
@@ -334,6 +335,25 @@ function adminSettingsPage(error, ok, user) {
     }).join('') + '</select></label>'
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
+
+  html += '<div class="card"><h2>前端库来源</h2><form method="post" action="/admin/settings">'
+    + csrfInput()
+    + '<p class="muted" style="margin:0 0 12px">控制 APlayer、ArtPlayer、Prism、md5、hls.js、dash.js 等前端库从何处加载。默认使用 npmmirror + BootCDN；选择本地时读取 /assets/lib/ 下的文件。</p>'
+    + '<label>加载方式<select id="fcLibSource" name="libSource">'
+    + [
+      ['cdn', 'CDN（npmmirror + BootCDN，默认）'],
+      ['local', '本地（/assets/lib/）'],
+      ['custom', '自定义 CDN']
+    ].map(function (pair) {
+      return '<option value="' + pair[0] + '"' + (opt('libSource', 'cdn') === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+    }).join('') + '</select></label>'
+    + '<div id="fcLibBases"' + (opt('libSource', 'cdn') === 'custom' ? '' : ' hidden') + '>'
+    + '<div class="row"><label>npm 风格根地址<input type="text" name="libNpmBase" value="' + esc(opt('libNpmBase', NPM_DEFAULT)) + '" placeholder="' + esc(NPM_DEFAULT) + '"></label>'
+    + '<label>BootCDN 风格根地址（dash.js）<input type="text" name="libBootBase" value="' + esc(opt('libBootBase', BOOT_DEFAULT)) + '" placeholder="' + esc(BOOT_DEFAULT) + '"></label></div>'
+    + '<p class="muted" style="margin:-4px 0 12px">自定义 CDN 时填写根地址（不含末尾 /），分别对应 npmmirror 与 BootCDN 的路径格式；留空则使用默认值。</p>'
+    + '</div>'
+    + '<button class="btn" type="submit">保存前端库设置</button></form>'
+    + '<script>(function(){var s=document.getElementById("fcLibSource"),b=document.getElementById("fcLibBases");if(!s||!b)return;s.addEventListener("change",function(){b.hidden=s.value!=="custom";});})();</script></div>';
 
   html += '<div class="card"><h2>视频与采集</h2><form method="post" action="/admin/settings">'
     + csrfInput()

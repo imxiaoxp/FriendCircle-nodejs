@@ -9,6 +9,7 @@ const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
 const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
+const { BOOT_DEFAULT, NPM_DEFAULT, normalizeBase, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
 const { linkBlank, mediaParse, momentText } = require('./media');
@@ -713,6 +714,10 @@ async function handleRequestInner(req, res) {
           state.site.counterPosition = ['bottom-right', 'bottom-left', 'top-right', 'top-left'].indexOf(pos) !== -1 ? pos : 'bottom-right';
         }
         if (has('counterRefresh')) state.site.counterRefresh = Math.max(0, Number(body.get('counterRefresh')) || 0);
+        /* 前端库来源：本地 / 默认 CDN / 自定义 CDN（两个根地址分别对应 npmmirror 与 BootCDN 风格路径） */
+        if (has('libSource')) state.site.libSource = normalizeSource(body.get('libSource'));
+        if (has('libNpmBase')) state.site.libNpmBase = normalizeBase(body.get('libNpmBase'), NPM_DEFAULT);
+        if (has('libBootBase')) state.site.libBootBase = normalizeBase(body.get('libBootBase'), BOOT_DEFAULT);
         /* 邮件通知（SMTP）：先用待写入的值校验，避免校验失败时已改动内存状态 */
         if (has('mailEnabled')) {
           const mailOn = body.get('mailEnabled') === '1' ? '1' : '0';
