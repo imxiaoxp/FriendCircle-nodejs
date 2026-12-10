@@ -58,9 +58,10 @@ supabase-schema.sql       Supabase / PostgreSQL 建表 SQL
 # 进入项目
 cd friendcircle-node-app
 
-# 可选：按存储类型安装驱动
-npm i mysql2      # MySQL
-npm i pg          # PostgreSQL
+# 安装依赖（零声明依赖；MySQL / PostgreSQL 驱动按需安装）
+npm install
+npm i mysql2      # 仅 MySQL 需要额外安装
+npm i pg          # 仅 PostgreSQL 需要额外安装
 
 # 启动
 node server.js
@@ -123,7 +124,7 @@ DOUYIN_COOKIE=
 
 其他支持的变量：
 
-- PostgreSQL：`PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`
+- PostgreSQL：`PGHOST`、`PGPORT`、`PGUSER`、`PGPASSWORD`、`PGDATABASE`；也兼容 `POSTGRES_HOST`、`POSTGRES_PORT`、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB`
 - Supabase：`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`
 - 连接串：`DATABASE_URL` / `FC_DATABASE_URL`（自动识别 MySQL / PostgreSQL）
 - 类型：`FC_STORAGE_TYPE=sqlite|mysql|postgres|supabase`
@@ -220,9 +221,13 @@ cd dist
 - 普通音频直链写法：`[Music url="https://example.com/a.mp3" title="歌名" author="歌手" pic="封面地址"]`
 
 - 歌单 `type=playlist` 在网易云、QQ 音乐、酷我可正常返回
+
 - QQ 音乐 vkey 请求的 `songtype` 必须是数字（字符串会返回 `code 10006`），并携带匿名 `comm` 信封；会员/版权歌曲仍可能无播放地址
+
 - 酷我歌单/专辑/歌手列表改走 `wapi.kuwo.cn`，无需 `kw_token`/`csrf`，规避 `www.kuwo.cn` 的服务器 IP 风控；按每页 100 首翻页拼接完整列表；播放地址优先走 `wapi.kuwo.cn/api/v1/www/music/playUrl`，付费/版权歌曲会明确报错，不再返回“仅在酷我音乐手机端最新版可播放”的 181KB 提示音频；百度、虾米链接可被解析页识别，但 API 暂不支持
+
 - QQ 音乐播放直链需要上游 vkey，部分服务器 IP、版权歌曲或会员歌曲会返回 502 提示，此时可换用网易云源
+
 - 歌曲直链带时效签名，因此由浏览器实时请求本站 API，不固化进正文；上游请求仅指向固定域名，不接受用户传入的任意 URL
 
 ## 邮件提醒
@@ -256,7 +261,7 @@ node -v
 
 ### 重启后回到安装页
 
-通常是远程存储配置没有本地记录。检查运行目录下是否存在 `data/storage.json`（`dist` 模式为 `dist/data/storage.json`），或通过环境变量提供存储配置。数据仍在原数据库中，不要重新安装覆盖。
+通常是远程存储配置没有本地记录，或远程存储连接失败。检查运行目录下是否存在 `data/storage.json`（`dist` 模式为 `dist/data/storage.json`），或通过环境变量提供存储配置。若使用 PostgreSQL，还要确认 `pg` 驱动已随部署安装（`npm ls pg`）、没有 SSL 冲突，并查看启动日志中的 `关系型分表初始化失败` 提示。数据仍在原数据库中，不要重新安装覆盖。
 
 ### MySQL 报 `caching_sha2_password` 错误
 

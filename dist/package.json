@@ -2,10 +2,11 @@
   "name": "friendcircle-node",
   "version": "2.1.0",
   "private": true,
-  "description": "FriendCircle 动态版：零依赖 Node.js 服务",
+  "description": "FriendCircle 动态版：原生 Node.js 服务",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=22.5"

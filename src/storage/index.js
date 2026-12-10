@@ -116,7 +116,7 @@ function storageFromEnv() {
     if (supaUrl && supaKey) type = 'supabase';
     else if (/^postgres(ql)?:\/\//i.test(dbUrl)) type = 'postgres';
     else if (/^(mysql|mariadb):\/\//i.test(dbUrl)) type = 'mysql';
-    else if (envStr('PGHOST') && envStr('PGDATABASE')) type = 'postgres';
+    else if ((envStr('PGHOST') || envStr('POSTGRES_HOST')) && (envStr('PGDATABASE') || envStr('POSTGRES_DB'))) type = 'postgres';
     else if (envStr('MYSQL_HOST') && envStr('MYSQL_DATABASE')) type = 'mysql';
   }
   if (!type || type === 'sqlite') return null;
@@ -127,15 +127,15 @@ function storageFromEnv() {
     const parsed = dbUrl ? dbUrlRaw(dbUrl) : null;
     if (parsed && parsed.type === type) raw = parsed;
     if (!raw) {
-      const host = pickEnv(isMy ? ['MYSQL_HOST', 'FC_MYSQL_HOST'] : ['PGHOST', 'FC_PG_HOST']);
-      const database = pickEnv(isMy ? ['MYSQL_DATABASE', 'FC_MYSQL_DATABASE'] : ['PGDATABASE', 'FC_PG_DATABASE']);
+      const host = pickEnv(isMy ? ['MYSQL_HOST', 'FC_MYSQL_HOST'] : ['PGHOST', 'POSTGRES_HOST', 'FC_PG_HOST']);
+      const database = pickEnv(isMy ? ['MYSQL_DATABASE', 'FC_MYSQL_DATABASE'] : ['PGDATABASE', 'POSTGRES_DB', 'FC_PG_DATABASE']);
       if (host && database) {
         raw = {
           type: type,
           host: host,
-          port: pickEnv(isMy ? ['MYSQL_PORT', 'FC_MYSQL_PORT'] : ['PGPORT', 'FC_PG_PORT']) || (isMy ? 3306 : 5432),
-          user: pickEnv(isMy ? ['MYSQL_USER', 'FC_MYSQL_USER'] : ['PGUSER', 'FC_PG_USER']),
-          password: pickEnv(isMy ? ['MYSQL_PASSWORD', 'FC_MYSQL_PASSWORD'] : ['PGPASSWORD', 'FC_PG_PASSWORD']),
+          port: pickEnv(isMy ? ['MYSQL_PORT', 'FC_MYSQL_PORT'] : ['PGPORT', 'POSTGRES_PORT', 'FC_PG_PORT']) || (isMy ? 3306 : 5432),
+          user: pickEnv(isMy ? ['MYSQL_USER', 'FC_MYSQL_USER'] : ['PGUSER', 'POSTGRES_USER', 'FC_PG_USER']),
+          password: pickEnv(isMy ? ['MYSQL_PASSWORD', 'FC_MYSQL_PASSWORD'] : ['PGPASSWORD', 'POSTGRES_PASSWORD', 'FC_PG_PASSWORD']),
           database: database,
           ssl: sslFlag
         };

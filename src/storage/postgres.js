@@ -5,7 +5,7 @@ const { REL_SCHEMA, relApplySnap, relBuildMaps, relBuildState, relDiff, relMetaP
 async function pgRelOpen(cfg) {
   let pg;
   try { pg = require('pg'); } catch (e) { throw new Error('未安装 pg 驱动，请执行 npm i pg'); }
-  const client = new pg.Client({
+  const opts = {
     host: cfg.host,
     port: cfg.port,
     user: cfg.user,
@@ -13,8 +13,18 @@ async function pgRelOpen(cfg) {
     database: cfg.database,
     ssl: cfg.ssl ? { rejectUnauthorized: false } : undefined,
     connectionTimeoutMillis: 8000
-  });
-  await client.connect();
+  };
+  let client = new pg.Client(opts);
+  try {
+    await client.connect();
+  } catch (e) {
+    /* 有些托管平台的 DATABASE_URL/环境会让客户端请求 SSL，但内网 PG 不支持。
+       遇到明确报错时自动降级为无 SSL 重连，避免整站卡在安装页。 */
+    if (!/does not support SSL/i.test(String(e && e.message))) throw e;
+    try { await client.end(); } catch (e2) { /* ignore */ }
+    client = new pg.Client(Object.assign({}, opts, { ssl: false }));
+    await client.connect();
+  }
   const ddl = [
     'CREATE TABLE IF NOT EXISTS fc_meta (k text PRIMARY KEY, v text)',
     'CREATE TABLE IF NOT EXISTS fc_settings (k text PRIMARY KEY, v text)',
