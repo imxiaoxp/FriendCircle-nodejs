@@ -1585,11 +1585,12 @@ const { approvedComments, commentsHtml } = require('./comments');
 const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
+const { buildFeed } = require('./feed');
 const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
 const { CDN_DEFAULTS, normalizeBase, normalizeFlavor, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
-const { linkBlank, mediaParse, momentText } = require('./media');
+const { linkBlank, mediaParse } = require('./media');
 const { resolve: resolveMeting } = require('./meting');
 const { handleMetingApi } = require('./metingApi');
 const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
@@ -2368,20 +2369,7 @@ async function handleRequestInner(req, res) {
 
   /* RSS */
   if (pathname === '/feed.xml') {
-    const base = 'https://' + (req.headers.host || 'localhost');
-    let items = '';
-    state.posts.slice().sort(function (a, b) { return b.created - a.created; }).slice(0, 20).forEach(function (p) {
-      const link = base + '/post/' + p.cid + '/';
-      items += '<item><title>' + esc(p.title) + '</title><link>' + esc(link) + '</link><guid>' + esc(link) + '</guid>'
-        + '<pubDate>' + new Date(p.created * 1000).toUTCString() + '</pubDate>'
-        + '<description>' + esc(momentText(markdownToHtml(mediaParse(p.text)), false).replace(/<[^>]*>/g, '')) + '</description></item>';
-    });
-    const xml = '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>'
-      + '<title>' + esc(opt('title', 'FriendCircle')) + '</title>'
-      + '<link>' + esc(base + '/') + '</link>'
-      + '<description>' + esc(opt('description', '')) + '</description>'
-      + items + '</channel></rss>';
-    send(res, 200, xml, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
+    send(res, 200, buildFeed(req), { 'Content-Type': 'application/rss+xml; charset=utf-8' });
     return;
   }
 
@@ -3784,433 +3772,592 @@ module.exports = {
 };
 
 },
-"src/libCdn.js": function (module, exports, require) {
+"src/feed.js": function (module, exports, require) {
 'use strict';
 
-/* 前端静态库来源：统一 CDN（jsDelivr / cdnjs）、本地文件或自定义 CDN */
+/* RSS 输出：description 为纯文本摘要，content:encoded 为与站内一致的完整正文 HTML */
+const { publicOrigin } = require('./parse');
 const { opt } = require('./site');
+const { state } = require('./state');
+const { esc } = require('./utils');
+const { renderPost } = require('./views/card');
 
-const CDN_DEFAULTS = {
-  jsdelivr: 'https://cdn.jsdelivr.net/npm',
-  cdnjs: 'https://cdnjs.cloudflare.com/ajax/libs'
-};
-const FLAVORS = ['jsdelivr', 'cdnjs'];
-const SOURCES = ['jsdelivr', 'cdnjs', 'local', 'custom'];
-const LOCAL_BASE = '/assets/lib';
+const FEED_LIMIT = 20;
 
-/* 每种 CDN 只需一个根地址；路径按各自的包目录格式书写 */
-const LIBS = {
-  aplayerCss: {
-    jsdelivr: '/aplayer@1.10.1/dist/APlayer.min.css',
-    cdnjs: '/aplayer/1.10.1/APlayer.min.css',
-    local: '/aplayer.min.css'
-  },
-  aplayerJs: {
-    jsdelivr: '/aplayer@1.10.1/dist/APlayer.min.js',
-    cdnjs: '/aplayer/1.10.1/APlayer.min.js',
-    local: '/aplayer.min.js'
-  },
-  artplayer: {
-    jsdelivr: '/artplayer@5.2.3/dist/artplayer.js',
-    cdnjs: '/artplayer/5.2.3/artplayer.js',
-    local: '/artplayer.min.js'
-  },
-  md5: {
-    jsdelivr: '/blueimp-md5@2.19.0/js/md5.min.js',
-    cdnjs: '/blueimp-md5/2.19.0/js/md5.min.js',
-    local: '/md5.min.js'
-  },
-  prismCss: {
-    jsdelivr: '/prismjs@1.29.0/plugins/line-numbers/prism-line-numbers.min.css',
-    cdnjs: '/prism/1.29.0/plugins/line-numbers/prism-line-numbers.min.css',
-    local: '/prism/plugins/line-numbers/prism-line-numbers.min.css'
-  },
-  prismCore: {
-    jsdelivr: '/prismjs@1.29.0/components/prism-core.min.js',
-    cdnjs: '/prism/1.29.0/components/prism-core.min.js',
-    local: '/prism/components/prism-core.min.js'
-  },
-  prismAutoloader: {
-    jsdelivr: '/prismjs@1.29.0/plugins/autoloader/prism-autoloader.min.js',
-    cdnjs: '/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js',
-    local: '/prism/plugins/autoloader/prism-autoloader.min.js'
-  },
-  prismLanguages: {
-    jsdelivr: '/prismjs@1.29.0/components/',
-    cdnjs: '/prism/1.29.0/components/',
-    local: '/prism/components/'
-  },
-  prismLineNumbers: {
-    jsdelivr: '/prismjs@1.29.0/plugins/line-numbers/prism-line-numbers.min.js',
-    cdnjs: '/prism/1.29.0/plugins/line-numbers/prism-line-numbers.min.js',
-    local: '/prism/plugins/line-numbers/prism-line-numbers.min.js'
-  },
-  prismToolbar: {
-    jsdelivr: '/prismjs@1.29.0/plugins/toolbar/prism-toolbar.min.js',
-    cdnjs: '/prism/1.29.0/plugins/toolbar/prism-toolbar.min.js',
-    local: '/prism/plugins/toolbar/prism-toolbar.min.js'
-  },
-  prismCopy: {
-    jsdelivr: '/prismjs@1.29.0/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js',
-    cdnjs: '/prism/1.29.0/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js',
-    local: '/prism/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js'
-  },
-  hls: {
-    jsdelivr: '/hls.js@1.6.15/dist/hls.min.js',
-    cdnjs: '/hls.js/1.6.15/hls.min.js',
-    local: '/hls.min.js'
-  },
-  dash: {
-    jsdelivr: '/dashjs@4.7.4/dist/dash.all.min.js',
-    cdnjs: '/dashjs/4.7.4/dash.all.min.js',
-    local: '/dash.all.min.js'
+/* Host 头可被伪造，只保留合法域名/IP 形式，其余回落到 localhost */
+function safeOrigin(req) {
+  let origin = '';
+  try { origin = publicOrigin(req); } catch (e) { /* ignore */ }
+  try {
+    const u = new URL(origin);
+    const host = String((req && req.headers && req.headers.host) || '').trim();
+    if (u.username || u.password) return 'http://localhost';
+    const domain = /^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(host);
+    const ipV6 = /^\[[0-9a-fA-F:]+\](:\d{1,5})?$/.test(host);
+    if ((!domain && !ipV6) || !host) return 'http://localhost';
+    return origin;
+  } catch (e) {
+    return 'http://localhost';
   }
-};
-
-/* 只接受 http(s) 绝对地址或同源相对路径，避免把恶意内容拼进页面脚本 */
-function normalizeBase(value, fallback) {
-  let s = String(value == null ? '' : value).trim();
-  if (!s) return fallback;
-  if (!/^(https?:\/\/[^\s"'<>\\]+|\/[^\s"'<>\\]*)$/i.test(s)) return fallback;
-  return s.replace(/\/+$/, '');
 }
 
-function normalizeSource(value) {
-  const v = String(value == null ? '' : value).trim();
-  /* 兼容旧配置：原 cdn（npmmirror + BootCDN）迁移到统一的 jsDelivr */
-  if (v === 'cdn') return 'jsdelivr';
-  return SOURCES.indexOf(v) !== -1 ? v : 'jsdelivr';
+/* CDATA 中遇到 ]]> 需要拆分，同时剔除 XML 不允许的控制字符 */
+function cdata(value) {
+  return '<![CDATA[' + String(value == null ? '' : value)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
 }
 
-function normalizeFlavor(value) {
-  const v = String(value == null ? '' : value).trim();
-  return FLAVORS.indexOf(v) !== -1 ? v : 'jsdelivr';
+/* 正文中的站内相对地址补全为绝对地址，保证订阅器里图片与链接可用 */
+function absoluteUrls(html, origin) {
+  return String(html || '').replace(/(src|href|poster)\s*=\s*(["'])\/(?!\/)/g, function (m, attr, quote) {
+    return attr + '=' + quote + origin + '/';
+  });
 }
 
-function libUrl(key) {
-  const item = LIBS[key];
-  if (!item) return '';
-  const source = normalizeSource(opt('libSource', 'jsdelivr'));
-  if (source === 'local') return LOCAL_BASE + item.local;
-  const flavor = source === 'cdnjs' ? 'cdnjs' : (source === 'custom' ? normalizeFlavor(opt('libCdnFlavor', 'jsdelivr')) : 'jsdelivr');
-  const root = source === 'custom'
-    ? normalizeBase(opt('libCdnBase', ''), CDN_DEFAULTS[flavor])
-    : CDN_DEFAULTS[flavor];
-  return root + item[flavor];
+/* 先解码 HTML 实体再去掉标签，避免 description 出现 &amp;amp; 双重转义 */
+function plainText(html) {
+  return String(html || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-/* 供 app.min.js 按需加载 hls.js / dash.js 使用 */
-function libUrls() {
-  return { hls: libUrl('hls'), dash: libUrl('dash') };
+function authorOf(post) {
+  const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
+  return (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', 'FriendCircle');
+}
+
+function feedXml(origin, posts) {
+  const list = (posts || state.posts).slice()
+    .sort(function (a, b) { return b.created - a.created; })
+    .slice(0, FEED_LIMIT);
+  const root = String(origin || '').replace(/\/+$/, '') || 'http://localhost';
+  let items = '';
+  list.forEach(function (p) {
+    const rendered = renderPost(p);
+    const link = root + '/post/' + p.cid + '/';
+    const location = String(p.location || '').trim();
+    items += '<item>'
+      + '<title>' + esc(p.title || ('动态 #' + p.cid)) + '</title>'
+      + '<link>' + esc(link) + '</link>'
+      + '<guid isPermaLink="true">' + esc(link) + '</guid>'
+      + '<pubDate>' + new Date(p.created * 1000).toUTCString() + '</pubDate>'
+      + '<dc:creator>' + esc(authorOf(p)) + '</dc:creator>'
+      + (location ? '<category>' + esc(location) + '</category>' : '')
+      + '<description>' + esc(plainText(rendered.list)) + '</description>'
+      + '<content:encoded>' + cdata(absoluteUrls(rendered.detail, root)) + '</content:encoded>'
+      + '</item>';
+  });
+  const lastBuild = list.length ? new Date(list[0].created * 1000).toUTCString() : new Date().toUTCString();
+  return '<?xml version="1.0" encoding="UTF-8"?>'
+    + '<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">'
+    + '<channel>'
+    + '<title>' + esc(opt('title', 'FriendCircle')) + '</title>'
+    + '<link>' + esc(root + '/') + '</link>'
+    + '<description>' + esc(opt('description', '')) + '</description>'
+    + '<language>zh-CN</language>'
+    + '<atom:link href="' + esc(root + '/feed.xml') + '" rel="self" type="application/rss+xml"/>'
+    + '<lastBuildDate>' + lastBuild + '</lastBuildDate>'
+    + items
+    + '</channel></rss>';
+}
+
+function buildFeed(req) {
+  return feedXml(safeOrigin(req), state.posts);
 }
 
 module.exports = {
-  CDN_DEFAULTS,
-  FLAVORS,
-  LOCAL_BASE,
-  SOURCES,
-  LIBS,
-  normalizeBase,
-  normalizeSource,
-  normalizeFlavor,
-  libUrl,
-  libUrls
+  FEED_LIMIT,
+  safeOrigin,
+  cdata,
+  absoluteUrls,
+  plainText,
+  feedXml,
+  buildFeed
 };
 
 },
-"src/mail.js": function (module, exports, require) {
+"src/parse.js": function (module, exports, require) {
 'use strict';
 
-const crypto = require('node:crypto');
-const net = require('node:net');
-const tls = require('node:tls');
-const os = require('node:os');
-const { findUser } = require('./auth');
-const { opt } = require('./site');
-const { state } = require('./state');
-const { esc, safeEqual } = require('./utils');
+const { jsonSend } = require('./http');
+const { assertPublicUrl, fetchGuarded } = require('./urlSafety');
 
-const mailCodes = new Map();
-
-function mailConfigured() {
-  return opt('mailEnabled', '0') === '1' && !!String(opt('smtpHost', '') || '').trim()
-    && !!(String(opt('smtpFrom', '') || '').trim() || String(opt('smtpUser', '') || '').trim());
+function publicOrigin(req) {
+  const host = req.headers.host || 'localhost';
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+  /* 线上代理常把内部 http 透传过来，非本地域名统一按 https 生成外链 */
+  const proto = local ? (String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http') : 'https';
+  return proto + '://' + host;
 }
 
-function smtpFromAddress() {
-  return String(opt('smtpFrom', '') || opt('smtpUser', '') || '').trim();
+/* 从整段分享文案中提取第一个链接 */
+function extractFirstUrl(text) {
+  const m = /https?:\/\/[A-Za-z0-9\-._~:\/?#\[\]@!$&'()*+,;=%]+/i.exec(String(text || ''));
+  return m ? m[0] : '';
 }
 
-function b64(s) {
-  return Buffer.from(String(s == null ? '' : s), 'utf8').toString('base64');
-}
-
-/* 邮件头中的中文按 RFC2047 编码，避免被邮件客户端识别为乱码 */
-function mailHeaderText(s) {
-  const v = String(s == null ? '' : s);
-  return /^[\x20-\x7E]*$/.test(v) ? v : '=?UTF-8?B?' + b64(v) + '?=';
-}
-
-/* 极简 SMTP 会话：按行解析响应，支持多行响应与 STARTTLS 升级 */
-function SmtpConn(sock, host) {
-  this.host = host;
-  this.buf = '';
-  this.acc = [];
-  this.waiters = [];
-  this.ready = [];
-  this.error = null;
-  this.attach(sock);
-}
-
-SmtpConn.prototype.attach = function (sock) {
-  const self = this;
-  if (this.sock) {
-    this.sock.removeAllListeners('data');
-    this.sock.removeAllListeners('error');
-    this.sock.removeAllListeners('close');
-    this.sock.removeAllListeners('timeout');
-  }
-  this.sock = sock;
-  sock.setEncoding('utf8');
-  sock.setTimeout(20000);
-  sock.on('data', function (chunk) { self.onData(chunk); });
-  sock.on('error', function (e) { self.fail(e); });
-  sock.on('close', function () { self.fail(new Error('SMTP 连接已关闭')); });
-  sock.on('timeout', function () { self.fail(new Error('SMTP 连接超时')); });
-};
-
-SmtpConn.prototype.onData = function (chunk) {
-  this.buf += chunk;
-  let i;
-  while ((i = this.buf.indexOf('\n')) >= 0) {
-    const line = this.buf.slice(0, i).replace(/\r$/, '');
-    this.buf = this.buf.slice(i + 1);
-    this.acc.push(line);
-    /* 以 "250 " 或 "250" 结尾表示一行响应结束，"250-" 仍属多行响应 */
-    if (/^\d{3}(?:\s|$)/.test(line)) {
-      const response = this.acc.join('\n');
-      this.acc = [];
-      const w = this.waiters.shift();
-      if (w) w.resolve(response);
-      else this.ready.push(response);
-    }
-  }
-};
-
-SmtpConn.prototype.fail = function (e) {
-  if (this.error) return;
-  this.error = e;
-  while (this.waiters.length) this.waiters.shift().reject(e);
-};
-
-SmtpConn.prototype.read = function () {
-  if (this.ready.length) return Promise.resolve(this.ready.shift());
-  if (this.error) return Promise.reject(this.error);
-  const self = this;
-  return new Promise(function (resolve, reject) { self.waiters.push({ resolve: resolve, reject: reject }); });
-};
-
-SmtpConn.prototype.write = function (data) {
-  const self = this;
-  return new Promise(function (resolve, reject) {
-    if (self.error) { reject(self.error); return; }
-    self.sock.write(data, function (err) { if (err) reject(err); else resolve(); });
-  });
-};
-
-SmtpConn.prototype.cmd = function (line) {
-  return this.write(line + '\r\n').then(this.read.bind(this));
-};
-
-SmtpConn.prototype.close = function () {
-  try { this.sock.destroy(); } catch (e) {}
-};
-
-function smtpConnect(host, port, secure) {
-  return new Promise(function (resolve, reject) {
-    let sock;
-    function ok() {
-      sock.removeListener('error', reject);
-      resolve(sock);
-    }
-    if (secure === 'ssl') sock = tls.connect({ host: host, port: port, servername: host }, ok);
-    else sock = net.connect({ host: host, port: port }, ok);
-    sock.once('error', reject);
-    sock.setTimeout(20000, function () { sock.destroy(new Error('SMTP 连接超时')); });
-  });
-}
-
-function buildMailData(to, subject, html) {
-  const from = smtpFromAddress();
-  const name = String(opt('smtpFromName', '') || opt('title', '') || '').trim();
-  const domain = (from.split('@')[1] || 'localhost').replace(/[^A-Za-z0-9.-]/g, '') || 'localhost';
-  const lines = [
-    'From: ' + (name ? mailHeaderText(name) + ' <' + from + '>' : from),
-    'To: <' + to + '>',
-    'Subject: ' + mailHeaderText(subject),
-    'Date: ' + new Date().toUTCString(),
-    'Message-ID: <' + crypto.randomBytes(8).toString('hex') + '@' + domain + '>',
-    'MIME-Version: 1.0',
-    'Content-Type: text/html; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    b64(html).replace(/(.{76})/g, '$1\r\n')
-  ];
-  return lines.join('\r\n');
-}
-
-async function sendMail(to, subject, html) {
-  const host = String(opt('smtpHost', '') || '').trim();
-  const port = Number(opt('smtpPort', 465)) || 465;
-  const secureOpt = String(opt('smtpSecure', 'ssl'));
-  const secure = ['ssl', 'starttls', 'none'].indexOf(secureOpt) !== -1 ? secureOpt : 'ssl';
-  const user = String(opt('smtpUser', '') || '').trim();
-  const pass = String(opt('smtpPass', '') || '');
-  const from = smtpFromAddress();
-  if (!host) throw new Error('未配置 SMTP 服务器');
-  if (!from) throw new Error('未配置发件人邮箱');
-  const sock = await smtpConnect(host, port, secure);
-  const conn = new SmtpConn(sock, host);
-  try {
-    let r = await conn.read();
-    if (!/^220/.test(r)) throw new Error('SMTP 连接失败：' + r);
-    r = await conn.cmd('EHLO ' + (os.hostname() || 'friendcircle'));
-    if (!/^2/.test(r)) throw new Error('SMTP 握手失败：' + r);
-    if (secure === 'starttls') {
-      r = await conn.cmd('STARTTLS');
-      if (!/^220/.test(r)) throw new Error('STARTTLS 失败：' + r);
-      const secureSock = await new Promise(function (resolve, reject) {
-        const s = tls.connect({ socket: conn.sock, servername: host }, function () { resolve(s); });
-        s.once('error', reject);
-      });
-      conn.attach(secureSock);
-      r = await conn.cmd('EHLO ' + (os.hostname() || 'friendcircle'));
-      if (!/^2/.test(r)) throw new Error('SMTP 握手失败：' + r);
-    }
-    if (user) {
-      r = await conn.cmd('AUTH LOGIN');
-      if (!/^334/.test(r)) throw new Error('SMTP 服务器不支持 AUTH LOGIN');
-      r = await conn.cmd(b64(user));
-      if (!/^334/.test(r)) throw new Error('SMTP 认证失败：' + r);
-      r = await conn.cmd(b64(pass));
-      if (!/^235/.test(r)) throw new Error('SMTP 登录失败，请检查账号与密码/授权码：' + r);
-    }
-    r = await conn.cmd('MAIL FROM:<' + from + '>');
-    if (!/^250/.test(r)) throw new Error('发件人被拒绝：' + r);
-    r = await conn.cmd('RCPT TO:<' + to + '>');
-    if (!/^(250|251)/.test(r)) throw new Error('收件人被拒绝：' + r);
-    r = await conn.cmd('DATA');
-    if (!/^354/.test(r)) throw new Error('SMTP 拒绝发送邮件：' + r);
-    await conn.write(buildMailData(to, subject, html) + '\r\n.\r\n');
-    r = await conn.read();
-    if (!/^250/.test(r)) throw new Error('邮件发送失败：' + r);
-    try { await conn.cmd('QUIT'); } catch (e) {}
-  } finally {
-    conn.close();
-  }
-}
-
-/* 异步发送，不阻塞评论/注册请求；失败只记录日志 */
-function queueMail(to, subject, html) {
-  sendMail(to, subject, html).catch(function (e) {
-    console.error('邮件发送失败（' + to + '）：' + (e && e.message ? e.message : e));
-  });
-}
-
-function issueMailCode(scene, mail) {
-  const now = Date.now();
-  const key = scene + ':' + String(mail).trim().toLowerCase();
-  const prev = mailCodes.get(key);
-  if (prev && now - prev.sentAt < 60000) return { error: '验证码发送过于频繁，请 1 分钟后再试' };
-  mailCodes.forEach(function (v, k) { if (now > v.expires + 3600000) mailCodes.delete(k); });
-  const code = String(crypto.randomInt(100000, 1000000));
-  mailCodes.set(key, { code: code, expires: now + 10 * 60000, sentAt: now, tries: 0 });
-  return { code: code };
-}
-
-function dropMailCode(scene, mail) {
-  mailCodes.delete(scene + ':' + String(mail).trim().toLowerCase());
-}
-
-function checkMailCode(scene, mail, code) {
-  const key = scene + ':' + String(mail).trim().toLowerCase();
-  const rec = mailCodes.get(key);
-  if (!rec) return '请先获取邮箱验证码';
-  if (Date.now() > rec.expires) { mailCodes.delete(key); return '验证码已过期，请重新获取'; }
-  rec.tries++;
-  if (rec.tries > 6) { mailCodes.delete(key); return '验证码错误次数过多，请重新获取'; }
-  if (!safeEqual(String(code || '').trim(), rec.code)) return '邮箱验证码不正确';
-  mailCodes.delete(key);
+function detectLinkType(url) {
+  let u;
+  try { u = new URL(url); } catch (e) { return ''; }
+  const host = u.hostname.toLowerCase();
+  if (host === 'bilibili.com' || /\.bilibili\.com$/.test(host) || host === 'b23.tv' || /\.b23\.tv$/.test(host)) return 'bilibili';
+  if (host === 'douyin.com' || /\.douyin\.com$/.test(host) || host === 'iesdouyin.com' || /\.iesdouyin\.com$/.test(host)) return 'douyin';
+  if (/\.m3u8(?:$|\?)/i.test(url)) return 'm3u8';
   return '';
 }
 
-function mailHtmlWrap(inner) {
-  return '<div style="max-width:560px;margin:0 auto;padding:26px 24px;border-radius:16px;background:#f5f7fb;'
-    + "font:14px/1.7 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;color:#111827\">"
-    + inner + '</div>';
+/* ---------- m3u8 ---------- */
+
+/* xgplay 广告片段在原始播放列表中的固定位置；按原始序号一次性标记，避免删除后序号漂移 */
+const XGPLAY_SEGMENT_RANGES = [[150, 154], [455, 459], [910, 914], [1515, 1519]];
+
+function inSegmentRanges(n, ranges) {
+  return ranges.some(function (r) { return n >= r[0] && n <= r[1]; });
 }
 
-function codeMailHtml(code, scene) {
-  const action = scene === 'reset' ? '重置密码' : '注册账号';
-  return mailHtmlWrap(
-    '<h2 style="margin:0 0 12px;font-size:18px">邮箱验证码</h2>'
-    + '<p style="margin:0 0 10px">你正在' + action + '，本次验证码为：</p>'
-    + '<p style="margin:16px 0;font-size:30px;font-weight:700;letter-spacing:8px;color:#4f6ef7">' + code + '</p>'
-    + '<p style="margin:0;color:#6b7280;font-size:13px">验证码 10 分钟内有效，请勿泄露给他人。若非本人操作，请忽略本邮件。</p>'
-  );
+function m3u8Resolve(baseUrl, relative) {
+  try { return new URL(relative, baseUrl).href; } catch (e) { return relative; }
 }
 
-function commentMailHtml(kind, post, comment, origin) {
-  const site = opt('title', 'FriendCircle');
-  const link = origin + '/post/' + post.cid + '/';
-  const action = kind === 'reply' ? '回复了你的评论' : '发表了新评论';
-  const text = esc(String(comment.text || '').slice(0, 500)).replace(/\n/g, '<br>');
-  return mailHtmlWrap(
-    '<h2 style="margin:0 0 12px;font-size:18px">' + (kind === 'reply' ? '收到一条新回复' : '收到一条新评论') + '</h2>'
-    + '<p style="margin:0 0 10px"><strong>' + esc(comment.author) + '</strong> 在《' + esc(post.title || '无标题动态') + '》下' + action + '：</p>'
-    + '<div style="margin:12px 0;padding:12px 14px;border-left:3px solid #4f6ef7;background:#fff;border-radius:8px;color:#374151">' + text + '</div>'
-    + '<p style="margin:16px 0 0"><a href="' + esc(link) + '" style="color:#4f6ef7">前往 ' + esc(site) + ' 查看</a></p>'
-  );
+function m3u8Mode(url) {
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch (e) { /* 忽略 */ }
+  /* 命中 ffzy/dytt/phimgood/feifei 时按 EXT-X-DISCONTINUITY 包裹组删除，优先于 xgplay */
+  if (/ffzy|dytt|phimgood|feifei/.test(host)) return 'discontinuity';
+  /* xgplay：按固定片段序号删除广告片段后重组 */
+  if (/xgplay/.test(host)) return 'segments';
+  return 'none';
 }
 
-/* 评论/回复邮件提醒：回复优先通知被回复者，否则通知动态作者 */
-function notifyCommentMail(post, comment, parentId, origin) {
-  if (!mailConfigured()) return;
-  const commenterMail = String(comment.mail || '').trim().toLowerCase();
-  if (parentId) {
-    if (opt('notifyReply', '1') !== '1') return;
-    const parent = state.comments.find(function (c) { return c.coid === Number(parentId) && c.cid === post.cid; });
-    if (!parent) return;
-    const to = String(parent.mail || '').trim();
-    if (!to || to.toLowerCase() === commenterMail) return;
-    queueMail(to, '【' + opt('title', 'FriendCircle') + '】有人回复了你的评论', commentMailHtml('reply', post, comment, origin));
-    return;
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+
+async function fetchPlaylist(url) {
+  const r = await fetchGuarded(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Accept': '*/*'
+    },
+    signal: AbortSignal.timeout(60000)
+  }, 5, 'm3u8 地址');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const declared = Number(r.headers.get('content-length') || 0);
+  if (declared > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
+  let content = '';
+  if (r.body) {
+    const reader = r.body.getReader();
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      size += step.value.length;
+      if (size > MAX_PLAYLIST_BYTES) {
+        try { await reader.cancel(); } catch (e) { /* 忽略 */ }
+        throw new Error('m3u8 内容过大');
+      }
+      chunks.push(Buffer.from(step.value));
+    }
+    content = Buffer.concat(chunks).toString('utf8');
+  } else {
+    content = await r.text();
+    if (Buffer.byteLength(content, 'utf8') > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
   }
-  if (opt('notifyComment', '1') !== '1') return;
-  const owner = findUser(post.uid) || state.users.find(function (u) { return u.role === 'admin'; });
-  const to = owner && owner.mail ? String(owner.mail).trim() : '';
-  if (!to || to.toLowerCase() === commenterMail) return;
-  queueMail(to, '【' + opt('title', 'FriendCircle') + '】收到一条新评论', commentMailHtml('comment', post, comment, origin));
+  if (content.indexOf('#EXTM3U') === -1) throw new Error('返回内容不是有效的 m3u8');
+  return { content: content, url: r.url || url };
+}
+
+function firstStreamUri(content) {
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim().indexOf('#EXT-X-STREAM-INF') === 0) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const t = lines[j].trim();
+        if (t && t.charAt(0) !== '#') return t;
+      }
+    }
+  }
+  return null;
+}
+
+/* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组） */
+function processM3u8(content, baseUrl, mode) {
+  const lines = content.split(/\r?\n/);
+  const del = new Set();
+  if (mode === 'segments') {
+    /* 一次遍历按原始片段序号标记全部命中区间，避免删除后序号漂移导致 455/910/1515 错位 */
+    let seg = 0, groupStart = 0;
+    lines.forEach(function (line, i) {
+      const t = line.trim();
+      if (t && t.charAt(0) !== '#') {
+        seg++;
+        if (inSegmentRanges(seg, XGPLAY_SEGMENT_RANGES)) {
+          for (let j = groupStart; j <= i; j++) {
+            /* 保留不连续标记，避免破坏 HLS 时间轴；仅删除命中片段及其专属标签 */
+            if (lines[j].trim().indexOf('#EXT-X-DISCONTINUITY') === 0) continue;
+            del.add(j);
+          }
+        }
+        groupStart = i + 1;
+      }
+    });
+  } else if (mode === 'discontinuity') {
+    /* 包裹组：删除第 2 与第 3 个、第 4 与第 5 个……标记之间的所有行（含标记本身，ENDLIST 保留） */
+    const pos = [];
+    let endList = -1;
+    lines.forEach(function (line, i) {
+      const t = line.trim();
+      if (t === '#EXT-X-DISCONTINUITY') pos.push(i);
+      else if (t === '#EXT-X-ENDLIST') endList = i;
+    });
+    for (let i = 1; i < pos.length; i += 2) {
+      const start = pos[i];
+      const end = (i + 1 < pos.length) ? pos[i + 1] : endList;
+      if (end > start) {
+        for (let j = start; j <= end; j++) {
+          if (j === endList) continue;
+          del.add(j);
+        }
+      }
+    }
+  }
+  /* 重组：保留全局头尾标签与剩余片段，合并删除后相邻或末尾的冗余不连续标记 */
+  const out = [];
+  lines.forEach(function (line, i) {
+    if (del.has(i)) return;
+    const t = line.trim();
+    if (t && t.charAt(0) !== '#') {
+      out.push(m3u8Resolve(baseUrl, t));
+    } else if (mode === 'segments' && t === '#EXT-X-DISCONTINUITY') {
+      const prev = out.length ? out[out.length - 1].trim() : '';
+      if (prev !== '#EXT-X-DISCONTINUITY' && prev !== '#EXT-X-ENDLIST') out.push(line);
+    } else {
+      out.push(line);
+    }
+  });
+  return out.join('\n');
+}
+
+async function buildM3u8(url) {
+  let pl = await fetchPlaylist(url);
+  let base = pl.url, content = pl.content;
+  if (content.indexOf('#EXT-X-STREAM-INF') !== -1) {
+    const sub = firstStreamUri(content);
+    if (!sub) throw new Error('主 m3u8 中未找到子 m3u8 地址');
+    const subPl = await fetchPlaylist(m3u8Resolve(base, sub));
+    base = subPl.url;
+    content = subPl.content;
+  }
+  return processM3u8(content, base, m3u8Mode(url));
+}
+
+async function handleM3u8(req, res) {
+  const q = new URL(req.url, 'http://localhost').searchParams;
+  const input = (q.get('url') || '').trim();
+  if (q.has('raw')) { await serveM3u8Raw(res, input); return; }
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  if (!input) { jsonSend(res, 400, { code: 400, msg: '请提供 m3u8 地址' }); return; }
+  try {
+    await buildM3u8(input);
+    jsonSend(res, 200, { code: 200, url: publicOrigin(req) + '/hls/' + m3u8PathEncode(input) });
+  } catch (e) {
+    jsonSend(res, 502, { code: 502, msg: '无法获取 m3u8：' + (e && e.message ? e.message : '网络错误') });
+  }
+}
+
+/* 结果链接只编码会破坏路径结构的字符，保留 : 与 / 可读 */
+function m3u8PathEncode(url) {
+  return encodeURIComponent(url).replace(/%2F/gi, '/').replace(/%3A/gi, ':');
+}
+
+async function serveM3u8Raw(res, input) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  if (!input) { res.statusCode = 400; res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.end('请提供 m3u8 地址'); return; }
+  try {
+    const processed = await buildM3u8(input);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+    res.end(processed);
+  } catch (e) {
+    res.statusCode = 502;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.end('无法获取 m3u8：' + (e && e.message ? e.message : '网络错误'));
+  }
+}
+
+/* ---------- 抖音（移植自 dy_simple.php） ---------- */
+
+const DOUYIN_COOKIE = process.env.DOUYIN_COOKIE || 'ttwid=1%7CRejU7p-9wM-Qu_kG3IwTGTUCLrZHqB14nkyV-aaViJI%7C1790666684%7Cc31a024ddfe52459acaff945bb806643c229e0682cbced738176c70945f676a2';
+const DOUYIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const DOUYIN_MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+async function douyinExpand(shortUrl) {
+  const r = await fetchGuarded(shortUrl, {
+    headers: {
+      'User-Agent': DOUYIN_UA,
+      'Cookie': DOUYIN_COOKIE
+    },
+    signal: AbortSignal.timeout(15000)
+  }, 5, '抖音链接');
+  if (r.status >= 400) return shortUrl;
+  return r.url || shortUrl;
+}
+
+function findDouyinVideoId(data) {
+  const paths = [
+    ['loaderData', 'video_(id)/page', 'videoInfoRes', 'item_list', 0, 'video'],
+    ['videoInfoRes', 'item_list', 0, 'video'],
+    ['item_list', 0, 'video']
+  ];
+  for (const path of paths) {
+    let v = data;
+    for (const key of path) {
+      if (v && typeof v === 'object' && key in v) v = v[key];
+      else { v = null; break; }
+    }
+    if (!v || typeof v !== 'object') continue;
+    for (const key of ['play_addr', 'download_addr', 'play_addr_lowbr']) {
+      const addr = v[key];
+      if (!addr || typeof addr !== 'object') continue;
+      if (typeof addr.uri === 'string' && /^v\d{1,2}[0-9a-z]{14,}$/i.test(addr.uri)) return addr.uri;
+      const url0 = addr.url_list && addr.url_list[0];
+      if (typeof url0 === 'string') {
+        const m = /[?&]video_id=(v\d{1,2}[0-9a-z]{14,})/i.exec(url0);
+        if (m) return m[1];
+      }
+    }
+  }
+  return findDouyinVideoIdDeep(data);
+}
+
+function findDouyinVideoIdDeep(data) {
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const r = findDouyinVideoIdDeep(item);
+      if (r) return r;
+    }
+    return null;
+  }
+  if (data && typeof data === 'object') {
+    for (const key of Object.keys(data)) {
+      const v = data[key];
+      if (typeof v === 'string' && /^v\d{1,2}[0-9a-z]{14,}$/i.test(v)) return v;
+      const r = findDouyinVideoIdDeep(v);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+async function douyinFetchSharePage(awemeId, cookie) {
+  const r = await fetch('https://www.iesdouyin.com/share/video/' + awemeId, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent': DOUYIN_MOBILE_UA,
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      'Referer': 'https://www.douyin.com/',
+      'Cookie': cookie || ''
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!r.ok) return null;
+  const raw = await r.text();
+  let ttwid = '';
+  try {
+    const cookies = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
+    cookies.forEach(function (c) {
+      const m = /^ttwid=([^;]+)/i.exec(c);
+      if (m) ttwid = m[1];
+    });
+  } catch (e) { /* 忽略 */ }
+  const m = /window\._ROUTER_DATA\s*=\s*(.*?)<\/script>/s.exec(raw)
+    || /window\.__INITIAL_STATE__\s*=\s*(.*?)<\/script>/s.exec(raw);
+  if (!m) return { data: null, ttwid: ttwid };
+  let data;
+  try { data = JSON.parse(m[1].trim().replace(/;$/, '')); } catch (e) { data = null; }
+  return { data: data, ttwid: ttwid };
+}
+
+async function douyinVideoId(shareUrl) {
+  const longUrl = await douyinExpand(shareUrl);
+  const m = /(?:video|note)\/(\d+)/.exec(longUrl);
+  if (!m) throw new Error('无法从链接中提取视频 ID，请确认分享链接完整');
+  let cookie = DOUYIN_COOKIE;
+  for (let i = 0; i < 2; i++) {
+    const page = await douyinFetchSharePage(m[1], cookie);
+    if (!page || !page.data) return '';
+    const vid = findDouyinVideoId(page.data);
+    if (vid) return vid;
+    if (i === 0 && page.ttwid) {
+      cookie = /ttwid=/.test(cookie)
+        ? cookie.replace(/ttwid=[^;]+/, 'ttwid=' + page.ttwid)
+        : 'ttwid=' + page.ttwid + '; ' + cookie;
+    }
+  }
+  return '';
 }
 
 module.exports = {
-  mailCodes,
-  mailConfigured,
-  smtpFromAddress,
-  b64,
-  mailHeaderText,
-  SmtpConn,
-  smtpConnect,
-  buildMailData,
-  sendMail,
-  queueMail,
-  issueMailCode,
-  dropMailCode,
-  checkMailCode,
-  mailHtmlWrap,
-  codeMailHtml,
-  commentMailHtml,
-  notifyCommentMail
+  publicOrigin,
+  extractFirstUrl,
+  detectLinkType,
+  XGPLAY_SEGMENT_RANGES,
+  inSegmentRanges,
+  m3u8Resolve,
+  m3u8Mode,
+  fetchPlaylist,
+  firstStreamUri,
+  processM3u8,
+  buildM3u8,
+  handleM3u8,
+  m3u8PathEncode,
+  serveM3u8Raw,
+  DOUYIN_COOKIE,
+  DOUYIN_UA,
+  DOUYIN_MOBILE_UA,
+  douyinExpand,
+  findDouyinVideoId,
+  findDouyinVideoIdDeep,
+  douyinFetchSharePage,
+  douyinVideoId
+};
+
+},
+"src/views/card.js": function (module, exports, require) {
+'use strict';
+
+const { approvedComments, commentForm, commentsHtml } = require('../comments');
+const { owoReplace } = require('../emoji');
+const { markdownToHtml } = require('../markdown');
+const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('../media');
+const renderCache = require('../renderCache');
+const { mailAvatar, opt, siteMailAvatar } = require('../site');
+const { state } = require('../state');
+const { esc, fmtDate } = require('../utils');
+
+/* 正文解析结果按内容指纹缓存，列表/搜索/详情重复渲染时不再重复解析 */
+function renderPost(post) {
+  return renderCache.get(post, function () {
+    const raw = markdownToHtml(mediaParse(post.text));
+    const extracted = extractPlayers(raw);
+    return {
+      raw: raw,
+      detail: owoReplace(linkBlank(raw)),
+      players: extracted[0].replace(/<div class="video-tabs">[\s\S]*?<\/div>/g, ''),
+      list: owoReplace(momentText(extracted[1], true)),
+      search: momentText(mediaParse(post.text), false),
+      images: images(raw)
+    };
+  });
+}
+
+/* 供搜索使用，避免重复做 mediaParse + momentText */
+function postSearchText(post) {
+  return renderPost(post).search;
+}
+
+function cardHtml(post, detail, ctx) {
+  const rendered = renderPost(post);
+  const text = detail ? rendered.detail : rendered.list;
+  const players = detail ? '' : rendered.players;
+
+  const likeNum = Number(state.likes[String(post.cid)] || 0);
+  const total = approvedComments(post.cid).length;
+  const permalink = '/post/' + post.cid + '/';
+  const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
+  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', '小羽');
+  const authorUrl = '/author/' + encodeURIComponent(author);
+  const avatar = (owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar();
+  const location = post.location || '';
+
+  let html = '<article class="fc-card" data-cid="' + post.cid + '">';
+  html += '<div class="fc-card-side"><div class="fc-card-avatar">'
+    + '<a href="' + esc(authorUrl) + '" title="' + esc(author) + '"><img src="' + esc(avatar) + '" alt="' + esc(author) + '" loading="lazy" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
+    + '</div>';
+  if (detail) {
+    html += '<a class="fc-back-float" href="/" title="返回" aria-label="返回">'
+      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>'
+      + '</a>';
+  }
+  html += '</div>';
+
+  html += '<div class="fc-card-body">';
+  html += '<div class="fc-card-head">';
+  html += '<div class="fc-card-name"><p><a href="' + esc(authorUrl) + '">' + esc(author) + '</a></p></div>';
+  html += detail
+    ? '<div class="fc-text fc-detail-text">' + text + '</div>'
+    : '<div class="fc-text fc-fold">' + text + '</div>';
+  if (!detail) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
+  html += '</div>';
+
+  if (!detail) html += players;
+
+  /* 九宫格仅用于列表卡片；详情页图片按正文原样顺排展示 */
+  if (!detail) {
+    const allImages = rendered.images;
+    const shown = allImages.slice(0, 9);
+    const more = allImages.length - shown.length;
+    if (shown.length) {
+      html += '<div class="fc-gallery"';
+      /* 九宫格只渲染前 9 张，但灯箱需要浏览全部图片，故把完整列表写入 data 属性 */
+      if (more > 0) html += ' data-images="' + esc(JSON.stringify(allImages)) + '"';
+      html += '>';
+      shown.forEach(function (src, i) {
+        html += '<div class="fc-photo"><img src="' + esc(src) + '" alt="" loading="lazy">';
+        if (i === 8 && more > 0) html += '<span class="fc-photo-more">+' + more + '</span>';
+        html += '</div>';
+      });
+      html += '</div>';
+    }
+  }
+
+  if (location) {
+    html += '<div class="fc-location"><a>' + esc(location) + '</a></div>';
+  }
+
+  html += '<div class="fc-card-footer">';
+  html += '<div class="fc-card-time"><a href="' + permalink + '"><span data-time="' + post.created + '">' + fmtDate(post.created) + '</span></a></div>';
+  html += '<div class="fc-card-actions">';
+  html += '<div class="fc-action-capsule">';
+  html += '<button class="pill-btn like-btn" type="button" data-cid="' + post.cid + '" data-url="/like.php" aria-label="赞">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg>'
+    + '<span class="pill-text">赞</span></button><p></p>';
+  html += '<button class="pill-btn comment-btn" type="button" data-cid="' + post.cid + '" aria-label="评论">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>'
+    + '<span class="pill-text">评论</span></button>';
+  html += '</div>';
+  html += '<div class="fc-action-dots" title="赞、评论"><p class="fc-action-icon"></p><p></p></div>';
+  html += '</div></div>';
+
+  const showPanel = likeNum > 0 || total > 0;
+  html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
+  html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
+    + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
+    + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
+  html += '<div class="fc-inline-list">'
+    + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
+    + '</div>';
+  html += commentForm(post, ctx, detail);
+  html += '</div>';
+
+  html += '</div></article>';
+  return html;
+}
+
+module.exports = {
+  cardHtml,
+  postSearchText,
+  renderPost
 };
 
 },
@@ -5187,6 +5334,477 @@ module.exports = {
 };
 
 },
+"src/renderCache.js": function (module, exports, require) {
+'use strict';
+
+/* 正文渲染缓存：列表页每篇文章的 markdown/media 解析较重，
+   同一份正文在列表、搜索、详情间重复出现，按内容指纹缓存。 */
+
+const crypto = require('node:crypto');
+
+const MAX_ENTRIES = 200;
+const cache = new Map();
+
+function fingerprint(post) {
+  const text = String((post && post.text) || '');
+  const key = String((post && (post.updated || post.created)) || '') + ':' + text;
+  return crypto.createHash('sha1').update(key).digest('hex');
+}
+
+function get(post, build) {
+  if (!post) return build();
+  const key = fingerprint(post);
+  if (cache.has(key)) return cache.get(key);
+  const value = build();
+  cache.set(key, value);
+  if (cache.size > MAX_ENTRIES) {
+    const oldest = cache.keys().next();
+    if (!oldest.done) cache.delete(oldest.value);
+  }
+  return value;
+}
+
+function clear() {
+  cache.clear();
+}
+
+module.exports = {
+  get,
+  clear,
+  size: function () { return cache.size; }
+};
+
+},
+"src/libCdn.js": function (module, exports, require) {
+'use strict';
+
+/* 前端静态库来源：统一 CDN（jsDelivr / cdnjs）、本地文件或自定义 CDN */
+const { opt } = require('./site');
+
+const CDN_DEFAULTS = {
+  jsdelivr: 'https://cdn.jsdelivr.net/npm',
+  cdnjs: 'https://cdnjs.cloudflare.com/ajax/libs'
+};
+const FLAVORS = ['jsdelivr', 'cdnjs'];
+const SOURCES = ['jsdelivr', 'cdnjs', 'local', 'custom'];
+const LOCAL_BASE = '/assets/lib';
+
+/* 每种 CDN 只需一个根地址；路径按各自的包目录格式书写 */
+const LIBS = {
+  aplayerCss: {
+    jsdelivr: '/aplayer@1.10.1/dist/APlayer.min.css',
+    cdnjs: '/aplayer/1.10.1/APlayer.min.css',
+    local: '/aplayer.min.css'
+  },
+  aplayerJs: {
+    jsdelivr: '/aplayer@1.10.1/dist/APlayer.min.js',
+    cdnjs: '/aplayer/1.10.1/APlayer.min.js',
+    local: '/aplayer.min.js'
+  },
+  artplayer: {
+    jsdelivr: '/artplayer@5.2.3/dist/artplayer.js',
+    cdnjs: '/artplayer/5.2.3/artplayer.js',
+    local: '/artplayer.min.js'
+  },
+  md5: {
+    jsdelivr: '/blueimp-md5@2.19.0/js/md5.min.js',
+    cdnjs: '/blueimp-md5/2.19.0/js/md5.min.js',
+    local: '/md5.min.js'
+  },
+  prismCss: {
+    jsdelivr: '/prismjs@1.29.0/plugins/line-numbers/prism-line-numbers.min.css',
+    cdnjs: '/prism/1.29.0/plugins/line-numbers/prism-line-numbers.min.css',
+    local: '/prism/plugins/line-numbers/prism-line-numbers.min.css'
+  },
+  prismCore: {
+    jsdelivr: '/prismjs@1.29.0/components/prism-core.min.js',
+    cdnjs: '/prism/1.29.0/components/prism-core.min.js',
+    local: '/prism/components/prism-core.min.js'
+  },
+  prismAutoloader: {
+    jsdelivr: '/prismjs@1.29.0/plugins/autoloader/prism-autoloader.min.js',
+    cdnjs: '/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js',
+    local: '/prism/plugins/autoloader/prism-autoloader.min.js'
+  },
+  prismLanguages: {
+    jsdelivr: '/prismjs@1.29.0/components/',
+    cdnjs: '/prism/1.29.0/components/',
+    local: '/prism/components/'
+  },
+  prismLineNumbers: {
+    jsdelivr: '/prismjs@1.29.0/plugins/line-numbers/prism-line-numbers.min.js',
+    cdnjs: '/prism/1.29.0/plugins/line-numbers/prism-line-numbers.min.js',
+    local: '/prism/plugins/line-numbers/prism-line-numbers.min.js'
+  },
+  prismToolbar: {
+    jsdelivr: '/prismjs@1.29.0/plugins/toolbar/prism-toolbar.min.js',
+    cdnjs: '/prism/1.29.0/plugins/toolbar/prism-toolbar.min.js',
+    local: '/prism/plugins/toolbar/prism-toolbar.min.js'
+  },
+  prismCopy: {
+    jsdelivr: '/prismjs@1.29.0/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js',
+    cdnjs: '/prism/1.29.0/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js',
+    local: '/prism/plugins/copy-to-clipboard/prism-copy-to-clipboard.min.js'
+  },
+  hls: {
+    jsdelivr: '/hls.js@1.6.15/dist/hls.min.js',
+    cdnjs: '/hls.js/1.6.15/hls.min.js',
+    local: '/hls.min.js'
+  },
+  dash: {
+    jsdelivr: '/dashjs@4.7.4/dist/dash.all.min.js',
+    cdnjs: '/dashjs/4.7.4/dash.all.min.js',
+    local: '/dash.all.min.js'
+  }
+};
+
+/* 只接受 http(s) 绝对地址或同源相对路径，避免把恶意内容拼进页面脚本 */
+function normalizeBase(value, fallback) {
+  let s = String(value == null ? '' : value).trim();
+  if (!s) return fallback;
+  if (!/^(https?:\/\/[^\s"'<>\\]+|\/[^\s"'<>\\]*)$/i.test(s)) return fallback;
+  return s.replace(/\/+$/, '');
+}
+
+function normalizeSource(value) {
+  const v = String(value == null ? '' : value).trim();
+  /* 兼容旧配置：原 cdn（npmmirror + BootCDN）迁移到统一的 jsDelivr */
+  if (v === 'cdn') return 'jsdelivr';
+  return SOURCES.indexOf(v) !== -1 ? v : 'jsdelivr';
+}
+
+function normalizeFlavor(value) {
+  const v = String(value == null ? '' : value).trim();
+  return FLAVORS.indexOf(v) !== -1 ? v : 'jsdelivr';
+}
+
+function libUrl(key) {
+  const item = LIBS[key];
+  if (!item) return '';
+  const source = normalizeSource(opt('libSource', 'jsdelivr'));
+  if (source === 'local') return LOCAL_BASE + item.local;
+  const flavor = source === 'cdnjs' ? 'cdnjs' : (source === 'custom' ? normalizeFlavor(opt('libCdnFlavor', 'jsdelivr')) : 'jsdelivr');
+  const root = source === 'custom'
+    ? normalizeBase(opt('libCdnBase', ''), CDN_DEFAULTS[flavor])
+    : CDN_DEFAULTS[flavor];
+  return root + item[flavor];
+}
+
+/* 供 app.min.js 按需加载 hls.js / dash.js 使用 */
+function libUrls() {
+  return { hls: libUrl('hls'), dash: libUrl('dash') };
+}
+
+module.exports = {
+  CDN_DEFAULTS,
+  FLAVORS,
+  LOCAL_BASE,
+  SOURCES,
+  LIBS,
+  normalizeBase,
+  normalizeSource,
+  normalizeFlavor,
+  libUrl,
+  libUrls
+};
+
+},
+"src/mail.js": function (module, exports, require) {
+'use strict';
+
+const crypto = require('node:crypto');
+const net = require('node:net');
+const tls = require('node:tls');
+const os = require('node:os');
+const { findUser } = require('./auth');
+const { opt } = require('./site');
+const { state } = require('./state');
+const { esc, safeEqual } = require('./utils');
+
+const mailCodes = new Map();
+
+function mailConfigured() {
+  return opt('mailEnabled', '0') === '1' && !!String(opt('smtpHost', '') || '').trim()
+    && !!(String(opt('smtpFrom', '') || '').trim() || String(opt('smtpUser', '') || '').trim());
+}
+
+function smtpFromAddress() {
+  return String(opt('smtpFrom', '') || opt('smtpUser', '') || '').trim();
+}
+
+function b64(s) {
+  return Buffer.from(String(s == null ? '' : s), 'utf8').toString('base64');
+}
+
+/* 邮件头中的中文按 RFC2047 编码，避免被邮件客户端识别为乱码 */
+function mailHeaderText(s) {
+  const v = String(s == null ? '' : s);
+  return /^[\x20-\x7E]*$/.test(v) ? v : '=?UTF-8?B?' + b64(v) + '?=';
+}
+
+/* 极简 SMTP 会话：按行解析响应，支持多行响应与 STARTTLS 升级 */
+function SmtpConn(sock, host) {
+  this.host = host;
+  this.buf = '';
+  this.acc = [];
+  this.waiters = [];
+  this.ready = [];
+  this.error = null;
+  this.attach(sock);
+}
+
+SmtpConn.prototype.attach = function (sock) {
+  const self = this;
+  if (this.sock) {
+    this.sock.removeAllListeners('data');
+    this.sock.removeAllListeners('error');
+    this.sock.removeAllListeners('close');
+    this.sock.removeAllListeners('timeout');
+  }
+  this.sock = sock;
+  sock.setEncoding('utf8');
+  sock.setTimeout(20000);
+  sock.on('data', function (chunk) { self.onData(chunk); });
+  sock.on('error', function (e) { self.fail(e); });
+  sock.on('close', function () { self.fail(new Error('SMTP 连接已关闭')); });
+  sock.on('timeout', function () { self.fail(new Error('SMTP 连接超时')); });
+};
+
+SmtpConn.prototype.onData = function (chunk) {
+  this.buf += chunk;
+  let i;
+  while ((i = this.buf.indexOf('\n')) >= 0) {
+    const line = this.buf.slice(0, i).replace(/\r$/, '');
+    this.buf = this.buf.slice(i + 1);
+    this.acc.push(line);
+    /* 以 "250 " 或 "250" 结尾表示一行响应结束，"250-" 仍属多行响应 */
+    if (/^\d{3}(?:\s|$)/.test(line)) {
+      const response = this.acc.join('\n');
+      this.acc = [];
+      const w = this.waiters.shift();
+      if (w) w.resolve(response);
+      else this.ready.push(response);
+    }
+  }
+};
+
+SmtpConn.prototype.fail = function (e) {
+  if (this.error) return;
+  this.error = e;
+  while (this.waiters.length) this.waiters.shift().reject(e);
+};
+
+SmtpConn.prototype.read = function () {
+  if (this.ready.length) return Promise.resolve(this.ready.shift());
+  if (this.error) return Promise.reject(this.error);
+  const self = this;
+  return new Promise(function (resolve, reject) { self.waiters.push({ resolve: resolve, reject: reject }); });
+};
+
+SmtpConn.prototype.write = function (data) {
+  const self = this;
+  return new Promise(function (resolve, reject) {
+    if (self.error) { reject(self.error); return; }
+    self.sock.write(data, function (err) { if (err) reject(err); else resolve(); });
+  });
+};
+
+SmtpConn.prototype.cmd = function (line) {
+  return this.write(line + '\r\n').then(this.read.bind(this));
+};
+
+SmtpConn.prototype.close = function () {
+  try { this.sock.destroy(); } catch (e) {}
+};
+
+function smtpConnect(host, port, secure) {
+  return new Promise(function (resolve, reject) {
+    let sock;
+    function ok() {
+      sock.removeListener('error', reject);
+      resolve(sock);
+    }
+    if (secure === 'ssl') sock = tls.connect({ host: host, port: port, servername: host }, ok);
+    else sock = net.connect({ host: host, port: port }, ok);
+    sock.once('error', reject);
+    sock.setTimeout(20000, function () { sock.destroy(new Error('SMTP 连接超时')); });
+  });
+}
+
+function buildMailData(to, subject, html) {
+  const from = smtpFromAddress();
+  const name = String(opt('smtpFromName', '') || opt('title', '') || '').trim();
+  const domain = (from.split('@')[1] || 'localhost').replace(/[^A-Za-z0-9.-]/g, '') || 'localhost';
+  const lines = [
+    'From: ' + (name ? mailHeaderText(name) + ' <' + from + '>' : from),
+    'To: <' + to + '>',
+    'Subject: ' + mailHeaderText(subject),
+    'Date: ' + new Date().toUTCString(),
+    'Message-ID: <' + crypto.randomBytes(8).toString('hex') + '@' + domain + '>',
+    'MIME-Version: 1.0',
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    b64(html).replace(/(.{76})/g, '$1\r\n')
+  ];
+  return lines.join('\r\n');
+}
+
+async function sendMail(to, subject, html) {
+  const host = String(opt('smtpHost', '') || '').trim();
+  const port = Number(opt('smtpPort', 465)) || 465;
+  const secureOpt = String(opt('smtpSecure', 'ssl'));
+  const secure = ['ssl', 'starttls', 'none'].indexOf(secureOpt) !== -1 ? secureOpt : 'ssl';
+  const user = String(opt('smtpUser', '') || '').trim();
+  const pass = String(opt('smtpPass', '') || '');
+  const from = smtpFromAddress();
+  if (!host) throw new Error('未配置 SMTP 服务器');
+  if (!from) throw new Error('未配置发件人邮箱');
+  const sock = await smtpConnect(host, port, secure);
+  const conn = new SmtpConn(sock, host);
+  try {
+    let r = await conn.read();
+    if (!/^220/.test(r)) throw new Error('SMTP 连接失败：' + r);
+    r = await conn.cmd('EHLO ' + (os.hostname() || 'friendcircle'));
+    if (!/^2/.test(r)) throw new Error('SMTP 握手失败：' + r);
+    if (secure === 'starttls') {
+      r = await conn.cmd('STARTTLS');
+      if (!/^220/.test(r)) throw new Error('STARTTLS 失败：' + r);
+      const secureSock = await new Promise(function (resolve, reject) {
+        const s = tls.connect({ socket: conn.sock, servername: host }, function () { resolve(s); });
+        s.once('error', reject);
+      });
+      conn.attach(secureSock);
+      r = await conn.cmd('EHLO ' + (os.hostname() || 'friendcircle'));
+      if (!/^2/.test(r)) throw new Error('SMTP 握手失败：' + r);
+    }
+    if (user) {
+      r = await conn.cmd('AUTH LOGIN');
+      if (!/^334/.test(r)) throw new Error('SMTP 服务器不支持 AUTH LOGIN');
+      r = await conn.cmd(b64(user));
+      if (!/^334/.test(r)) throw new Error('SMTP 认证失败：' + r);
+      r = await conn.cmd(b64(pass));
+      if (!/^235/.test(r)) throw new Error('SMTP 登录失败，请检查账号与密码/授权码：' + r);
+    }
+    r = await conn.cmd('MAIL FROM:<' + from + '>');
+    if (!/^250/.test(r)) throw new Error('发件人被拒绝：' + r);
+    r = await conn.cmd('RCPT TO:<' + to + '>');
+    if (!/^(250|251)/.test(r)) throw new Error('收件人被拒绝：' + r);
+    r = await conn.cmd('DATA');
+    if (!/^354/.test(r)) throw new Error('SMTP 拒绝发送邮件：' + r);
+    await conn.write(buildMailData(to, subject, html) + '\r\n.\r\n');
+    r = await conn.read();
+    if (!/^250/.test(r)) throw new Error('邮件发送失败：' + r);
+    try { await conn.cmd('QUIT'); } catch (e) {}
+  } finally {
+    conn.close();
+  }
+}
+
+/* 异步发送，不阻塞评论/注册请求；失败只记录日志 */
+function queueMail(to, subject, html) {
+  sendMail(to, subject, html).catch(function (e) {
+    console.error('邮件发送失败（' + to + '）：' + (e && e.message ? e.message : e));
+  });
+}
+
+function issueMailCode(scene, mail) {
+  const now = Date.now();
+  const key = scene + ':' + String(mail).trim().toLowerCase();
+  const prev = mailCodes.get(key);
+  if (prev && now - prev.sentAt < 60000) return { error: '验证码发送过于频繁，请 1 分钟后再试' };
+  mailCodes.forEach(function (v, k) { if (now > v.expires + 3600000) mailCodes.delete(k); });
+  const code = String(crypto.randomInt(100000, 1000000));
+  mailCodes.set(key, { code: code, expires: now + 10 * 60000, sentAt: now, tries: 0 });
+  return { code: code };
+}
+
+function dropMailCode(scene, mail) {
+  mailCodes.delete(scene + ':' + String(mail).trim().toLowerCase());
+}
+
+function checkMailCode(scene, mail, code) {
+  const key = scene + ':' + String(mail).trim().toLowerCase();
+  const rec = mailCodes.get(key);
+  if (!rec) return '请先获取邮箱验证码';
+  if (Date.now() > rec.expires) { mailCodes.delete(key); return '验证码已过期，请重新获取'; }
+  rec.tries++;
+  if (rec.tries > 6) { mailCodes.delete(key); return '验证码错误次数过多，请重新获取'; }
+  if (!safeEqual(String(code || '').trim(), rec.code)) return '邮箱验证码不正确';
+  mailCodes.delete(key);
+  return '';
+}
+
+function mailHtmlWrap(inner) {
+  return '<div style="max-width:560px;margin:0 auto;padding:26px 24px;border-radius:16px;background:#f5f7fb;'
+    + "font:14px/1.7 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,PingFang SC,Microsoft YaHei,sans-serif;color:#111827\">"
+    + inner + '</div>';
+}
+
+function codeMailHtml(code, scene) {
+  const action = scene === 'reset' ? '重置密码' : '注册账号';
+  return mailHtmlWrap(
+    '<h2 style="margin:0 0 12px;font-size:18px">邮箱验证码</h2>'
+    + '<p style="margin:0 0 10px">你正在' + action + '，本次验证码为：</p>'
+    + '<p style="margin:16px 0;font-size:30px;font-weight:700;letter-spacing:8px;color:#4f6ef7">' + code + '</p>'
+    + '<p style="margin:0;color:#6b7280;font-size:13px">验证码 10 分钟内有效，请勿泄露给他人。若非本人操作，请忽略本邮件。</p>'
+  );
+}
+
+function commentMailHtml(kind, post, comment, origin) {
+  const site = opt('title', 'FriendCircle');
+  const link = origin + '/post/' + post.cid + '/';
+  const action = kind === 'reply' ? '回复了你的评论' : '发表了新评论';
+  const text = esc(String(comment.text || '').slice(0, 500)).replace(/\n/g, '<br>');
+  return mailHtmlWrap(
+    '<h2 style="margin:0 0 12px;font-size:18px">' + (kind === 'reply' ? '收到一条新回复' : '收到一条新评论') + '</h2>'
+    + '<p style="margin:0 0 10px"><strong>' + esc(comment.author) + '</strong> 在《' + esc(post.title || '无标题动态') + '》下' + action + '：</p>'
+    + '<div style="margin:12px 0;padding:12px 14px;border-left:3px solid #4f6ef7;background:#fff;border-radius:8px;color:#374151">' + text + '</div>'
+    + '<p style="margin:16px 0 0"><a href="' + esc(link) + '" style="color:#4f6ef7">前往 ' + esc(site) + ' 查看</a></p>'
+  );
+}
+
+/* 评论/回复邮件提醒：回复优先通知被回复者，否则通知动态作者 */
+function notifyCommentMail(post, comment, parentId, origin) {
+  if (!mailConfigured()) return;
+  const commenterMail = String(comment.mail || '').trim().toLowerCase();
+  if (parentId) {
+    if (opt('notifyReply', '1') !== '1') return;
+    const parent = state.comments.find(function (c) { return c.coid === Number(parentId) && c.cid === post.cid; });
+    if (!parent) return;
+    const to = String(parent.mail || '').trim();
+    if (!to || to.toLowerCase() === commenterMail) return;
+    queueMail(to, '【' + opt('title', 'FriendCircle') + '】有人回复了你的评论', commentMailHtml('reply', post, comment, origin));
+    return;
+  }
+  if (opt('notifyComment', '1') !== '1') return;
+  const owner = findUser(post.uid) || state.users.find(function (u) { return u.role === 'admin'; });
+  const to = owner && owner.mail ? String(owner.mail).trim() : '';
+  if (!to || to.toLowerCase() === commenterMail) return;
+  queueMail(to, '【' + opt('title', 'FriendCircle') + '】收到一条新评论', commentMailHtml('comment', post, comment, origin));
+}
+
+module.exports = {
+  mailCodes,
+  mailConfigured,
+  smtpFromAddress,
+  b64,
+  mailHeaderText,
+  SmtpConn,
+  smtpConnect,
+  buildMailData,
+  sendMail,
+  queueMail,
+  issueMailCode,
+  dropMailCode,
+  checkMailCode,
+  mailHtmlWrap,
+  codeMailHtml,
+  commentMailHtml,
+  notifyCommentMail
+};
+
+},
 "src/metingApi.js": function (module, exports, require) {
 'use strict';
 
@@ -5671,355 +6289,6 @@ module.exports = {
   SERVERS,
   validServer,
   validId
-};
-
-},
-"src/parse.js": function (module, exports, require) {
-'use strict';
-
-const { jsonSend } = require('./http');
-const { assertPublicUrl, fetchGuarded } = require('./urlSafety');
-
-function publicOrigin(req) {
-  const host = req.headers.host || 'localhost';
-  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
-  /* 线上代理常把内部 http 透传过来，非本地域名统一按 https 生成外链 */
-  const proto = local ? (String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http') : 'https';
-  return proto + '://' + host;
-}
-
-/* 从整段分享文案中提取第一个链接 */
-function extractFirstUrl(text) {
-  const m = /https?:\/\/[A-Za-z0-9\-._~:\/?#\[\]@!$&'()*+,;=%]+/i.exec(String(text || ''));
-  return m ? m[0] : '';
-}
-
-function detectLinkType(url) {
-  let u;
-  try { u = new URL(url); } catch (e) { return ''; }
-  const host = u.hostname.toLowerCase();
-  if (host === 'bilibili.com' || /\.bilibili\.com$/.test(host) || host === 'b23.tv' || /\.b23\.tv$/.test(host)) return 'bilibili';
-  if (host === 'douyin.com' || /\.douyin\.com$/.test(host) || host === 'iesdouyin.com' || /\.iesdouyin\.com$/.test(host)) return 'douyin';
-  if (/\.m3u8(?:$|\?)/i.test(url)) return 'm3u8';
-  return '';
-}
-
-/* ---------- m3u8 ---------- */
-
-/* xgplay 广告片段在原始播放列表中的固定位置；按原始序号一次性标记，避免删除后序号漂移 */
-const XGPLAY_SEGMENT_RANGES = [[150, 154], [455, 459], [910, 914], [1515, 1519]];
-
-function inSegmentRanges(n, ranges) {
-  return ranges.some(function (r) { return n >= r[0] && n <= r[1]; });
-}
-
-function m3u8Resolve(baseUrl, relative) {
-  try { return new URL(relative, baseUrl).href; } catch (e) { return relative; }
-}
-
-function m3u8Mode(url) {
-  let host = '';
-  try { host = new URL(url).hostname.toLowerCase(); } catch (e) { /* 忽略 */ }
-  /* 命中 ffzy/dytt/phimgood/feifei 时按 EXT-X-DISCONTINUITY 包裹组删除，优先于 xgplay */
-  if (/ffzy|dytt|phimgood|feifei/.test(host)) return 'discontinuity';
-  /* xgplay：按固定片段序号删除广告片段后重组 */
-  if (/xgplay/.test(host)) return 'segments';
-  return 'none';
-}
-
-const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
-
-async function fetchPlaylist(url) {
-  const r = await fetchGuarded(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      'Accept': '*/*'
-    },
-    signal: AbortSignal.timeout(60000)
-  }, 5, 'm3u8 地址');
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const declared = Number(r.headers.get('content-length') || 0);
-  if (declared > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
-  let content = '';
-  if (r.body) {
-    const reader = r.body.getReader();
-    const chunks = [];
-    let size = 0;
-    for (;;) {
-      const step = await reader.read();
-      if (step.done) break;
-      size += step.value.length;
-      if (size > MAX_PLAYLIST_BYTES) {
-        try { await reader.cancel(); } catch (e) { /* 忽略 */ }
-        throw new Error('m3u8 内容过大');
-      }
-      chunks.push(Buffer.from(step.value));
-    }
-    content = Buffer.concat(chunks).toString('utf8');
-  } else {
-    content = await r.text();
-    if (Buffer.byteLength(content, 'utf8') > MAX_PLAYLIST_BYTES) throw new Error('m3u8 内容过大');
-  }
-  if (content.indexOf('#EXTM3U') === -1) throw new Error('返回内容不是有效的 m3u8');
-  return { content: content, url: r.url || url };
-}
-
-function firstStreamUri(content) {
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].trim().indexOf('#EXT-X-STREAM-INF') === 0) {
-      for (let j = i + 1; j < lines.length; j++) {
-        const t = lines[j].trim();
-        if (t && t.charAt(0) !== '#') return t;
-      }
-    }
-  }
-  return null;
-}
-
-/* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组） */
-function processM3u8(content, baseUrl, mode) {
-  const lines = content.split(/\r?\n/);
-  const del = new Set();
-  if (mode === 'segments') {
-    /* 一次遍历按原始片段序号标记全部命中区间，避免删除后序号漂移导致 455/910/1515 错位 */
-    let seg = 0, groupStart = 0;
-    lines.forEach(function (line, i) {
-      const t = line.trim();
-      if (t && t.charAt(0) !== '#') {
-        seg++;
-        if (inSegmentRanges(seg, XGPLAY_SEGMENT_RANGES)) {
-          for (let j = groupStart; j <= i; j++) {
-            /* 保留不连续标记，避免破坏 HLS 时间轴；仅删除命中片段及其专属标签 */
-            if (lines[j].trim().indexOf('#EXT-X-DISCONTINUITY') === 0) continue;
-            del.add(j);
-          }
-        }
-        groupStart = i + 1;
-      }
-    });
-  } else if (mode === 'discontinuity') {
-    /* 包裹组：删除第 2 与第 3 个、第 4 与第 5 个……标记之间的所有行（含标记本身，ENDLIST 保留） */
-    const pos = [];
-    let endList = -1;
-    lines.forEach(function (line, i) {
-      const t = line.trim();
-      if (t === '#EXT-X-DISCONTINUITY') pos.push(i);
-      else if (t === '#EXT-X-ENDLIST') endList = i;
-    });
-    for (let i = 1; i < pos.length; i += 2) {
-      const start = pos[i];
-      const end = (i + 1 < pos.length) ? pos[i + 1] : endList;
-      if (end > start) {
-        for (let j = start; j <= end; j++) {
-          if (j === endList) continue;
-          del.add(j);
-        }
-      }
-    }
-  }
-  /* 重组：保留全局头尾标签与剩余片段，合并删除后相邻或末尾的冗余不连续标记 */
-  const out = [];
-  lines.forEach(function (line, i) {
-    if (del.has(i)) return;
-    const t = line.trim();
-    if (t && t.charAt(0) !== '#') {
-      out.push(m3u8Resolve(baseUrl, t));
-    } else if (mode === 'segments' && t === '#EXT-X-DISCONTINUITY') {
-      const prev = out.length ? out[out.length - 1].trim() : '';
-      if (prev !== '#EXT-X-DISCONTINUITY' && prev !== '#EXT-X-ENDLIST') out.push(line);
-    } else {
-      out.push(line);
-    }
-  });
-  return out.join('\n');
-}
-
-async function buildM3u8(url) {
-  let pl = await fetchPlaylist(url);
-  let base = pl.url, content = pl.content;
-  if (content.indexOf('#EXT-X-STREAM-INF') !== -1) {
-    const sub = firstStreamUri(content);
-    if (!sub) throw new Error('主 m3u8 中未找到子 m3u8 地址');
-    const subPl = await fetchPlaylist(m3u8Resolve(base, sub));
-    base = subPl.url;
-    content = subPl.content;
-  }
-  return processM3u8(content, base, m3u8Mode(url));
-}
-
-async function handleM3u8(req, res) {
-  const q = new URL(req.url, 'http://localhost').searchParams;
-  const input = (q.get('url') || '').trim();
-  if (q.has('raw')) { await serveM3u8Raw(res, input); return; }
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'no-store');
-  if (!input) { jsonSend(res, 400, { code: 400, msg: '请提供 m3u8 地址' }); return; }
-  try {
-    await buildM3u8(input);
-    jsonSend(res, 200, { code: 200, url: publicOrigin(req) + '/hls/' + m3u8PathEncode(input) });
-  } catch (e) {
-    jsonSend(res, 502, { code: 502, msg: '无法获取 m3u8：' + (e && e.message ? e.message : '网络错误') });
-  }
-}
-
-/* 结果链接只编码会破坏路径结构的字符，保留 : 与 / 可读 */
-function m3u8PathEncode(url) {
-  return encodeURIComponent(url).replace(/%2F/gi, '/').replace(/%3A/gi, ':');
-}
-
-async function serveM3u8Raw(res, input) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'no-store');
-  if (!input) { res.statusCode = 400; res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.end('请提供 m3u8 地址'); return; }
-  try {
-    const processed = await buildM3u8(input);
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
-    res.end(processed);
-  } catch (e) {
-    res.statusCode = 502;
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.end('无法获取 m3u8：' + (e && e.message ? e.message : '网络错误'));
-  }
-}
-
-/* ---------- 抖音（移植自 dy_simple.php） ---------- */
-
-const DOUYIN_COOKIE = process.env.DOUYIN_COOKIE || 'ttwid=1%7CRejU7p-9wM-Qu_kG3IwTGTUCLrZHqB14nkyV-aaViJI%7C1790666684%7Cc31a024ddfe52459acaff945bb806643c229e0682cbced738176c70945f676a2';
-const DOUYIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const DOUYIN_MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
-
-async function douyinExpand(shortUrl) {
-  const r = await fetchGuarded(shortUrl, {
-    headers: {
-      'User-Agent': DOUYIN_UA,
-      'Cookie': DOUYIN_COOKIE
-    },
-    signal: AbortSignal.timeout(15000)
-  }, 5, '抖音链接');
-  if (r.status >= 400) return shortUrl;
-  return r.url || shortUrl;
-}
-
-function findDouyinVideoId(data) {
-  const paths = [
-    ['loaderData', 'video_(id)/page', 'videoInfoRes', 'item_list', 0, 'video'],
-    ['videoInfoRes', 'item_list', 0, 'video'],
-    ['item_list', 0, 'video']
-  ];
-  for (const path of paths) {
-    let v = data;
-    for (const key of path) {
-      if (v && typeof v === 'object' && key in v) v = v[key];
-      else { v = null; break; }
-    }
-    if (!v || typeof v !== 'object') continue;
-    for (const key of ['play_addr', 'download_addr', 'play_addr_lowbr']) {
-      const addr = v[key];
-      if (!addr || typeof addr !== 'object') continue;
-      if (typeof addr.uri === 'string' && /^v\d{1,2}[0-9a-z]{14,}$/i.test(addr.uri)) return addr.uri;
-      const url0 = addr.url_list && addr.url_list[0];
-      if (typeof url0 === 'string') {
-        const m = /[?&]video_id=(v\d{1,2}[0-9a-z]{14,})/i.exec(url0);
-        if (m) return m[1];
-      }
-    }
-  }
-  return findDouyinVideoIdDeep(data);
-}
-
-function findDouyinVideoIdDeep(data) {
-  if (Array.isArray(data)) {
-    for (const item of data) {
-      const r = findDouyinVideoIdDeep(item);
-      if (r) return r;
-    }
-    return null;
-  }
-  if (data && typeof data === 'object') {
-    for (const key of Object.keys(data)) {
-      const v = data[key];
-      if (typeof v === 'string' && /^v\d{1,2}[0-9a-z]{14,}$/i.test(v)) return v;
-      const r = findDouyinVideoIdDeep(v);
-      if (r) return r;
-    }
-  }
-  return null;
-}
-
-async function douyinFetchSharePage(awemeId, cookie) {
-  const r = await fetch('https://www.iesdouyin.com/share/video/' + awemeId, {
-    redirect: 'follow',
-    headers: {
-      'User-Agent': DOUYIN_MOBILE_UA,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9',
-      'Referer': 'https://www.douyin.com/',
-      'Cookie': cookie || ''
-    },
-    signal: AbortSignal.timeout(15000)
-  });
-  if (!r.ok) return null;
-  const raw = await r.text();
-  let ttwid = '';
-  try {
-    const cookies = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
-    cookies.forEach(function (c) {
-      const m = /^ttwid=([^;]+)/i.exec(c);
-      if (m) ttwid = m[1];
-    });
-  } catch (e) { /* 忽略 */ }
-  const m = /window\._ROUTER_DATA\s*=\s*(.*?)<\/script>/s.exec(raw)
-    || /window\.__INITIAL_STATE__\s*=\s*(.*?)<\/script>/s.exec(raw);
-  if (!m) return { data: null, ttwid: ttwid };
-  let data;
-  try { data = JSON.parse(m[1].trim().replace(/;$/, '')); } catch (e) { data = null; }
-  return { data: data, ttwid: ttwid };
-}
-
-async function douyinVideoId(shareUrl) {
-  const longUrl = await douyinExpand(shareUrl);
-  const m = /(?:video|note)\/(\d+)/.exec(longUrl);
-  if (!m) throw new Error('无法从链接中提取视频 ID，请确认分享链接完整');
-  let cookie = DOUYIN_COOKIE;
-  for (let i = 0; i < 2; i++) {
-    const page = await douyinFetchSharePage(m[1], cookie);
-    if (!page || !page.data) return '';
-    const vid = findDouyinVideoId(page.data);
-    if (vid) return vid;
-    if (i === 0 && page.ttwid) {
-      cookie = /ttwid=/.test(cookie)
-        ? cookie.replace(/ttwid=[^;]+/, 'ttwid=' + page.ttwid)
-        : 'ttwid=' + page.ttwid + '; ' + cookie;
-    }
-  }
-  return '';
-}
-
-module.exports = {
-  publicOrigin,
-  extractFirstUrl,
-  detectLinkType,
-  XGPLAY_SEGMENT_RANGES,
-  inSegmentRanges,
-  m3u8Resolve,
-  m3u8Mode,
-  fetchPlaylist,
-  firstStreamUri,
-  processM3u8,
-  buildM3u8,
-  handleM3u8,
-  m3u8PathEncode,
-  serveM3u8Raw,
-  DOUYIN_COOKIE,
-  DOUYIN_UA,
-  DOUYIN_MOBILE_UA,
-  douyinExpand,
-  findDouyinVideoId,
-  findDouyinVideoIdDeep,
-  douyinFetchSharePage,
-  douyinVideoId
 };
 
 },
@@ -7511,174 +7780,6 @@ module.exports = {
 };
 
 },
-"src/views/card.js": function (module, exports, require) {
-'use strict';
-
-const { approvedComments, commentForm, commentsHtml } = require('../comments');
-const { owoReplace } = require('../emoji');
-const { markdownToHtml } = require('../markdown');
-const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('../media');
-const renderCache = require('../renderCache');
-const { mailAvatar, opt, siteMailAvatar } = require('../site');
-const { state } = require('../state');
-const { esc, fmtDate } = require('../utils');
-
-/* 正文解析结果按内容指纹缓存，列表/搜索/详情重复渲染时不再重复解析 */
-function renderPost(post) {
-  return renderCache.get(post, function () {
-    const raw = markdownToHtml(mediaParse(post.text));
-    const extracted = extractPlayers(raw);
-    return {
-      raw: raw,
-      detail: owoReplace(linkBlank(raw)),
-      players: extracted[0].replace(/<div class="video-tabs">[\s\S]*?<\/div>/g, ''),
-      list: owoReplace(momentText(extracted[1], true)),
-      search: momentText(mediaParse(post.text), false),
-      images: images(raw)
-    };
-  });
-}
-
-/* 供搜索使用，避免重复做 mediaParse + momentText */
-function postSearchText(post) {
-  return renderPost(post).search;
-}
-
-function cardHtml(post, detail, ctx) {
-  const rendered = renderPost(post);
-  const text = detail ? rendered.detail : rendered.list;
-  const players = detail ? '' : rendered.players;
-
-  const likeNum = Number(state.likes[String(post.cid)] || 0);
-  const total = approvedComments(post.cid).length;
-  const permalink = '/post/' + post.cid + '/';
-  const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
-  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', '小羽');
-  const authorUrl = '/author/' + encodeURIComponent(author);
-  const avatar = (owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar();
-  const location = post.location || '';
-
-  let html = '<article class="fc-card" data-cid="' + post.cid + '">';
-  html += '<div class="fc-card-side"><div class="fc-card-avatar">'
-    + '<a href="' + esc(authorUrl) + '" title="' + esc(author) + '"><img src="' + esc(avatar) + '" alt="' + esc(author) + '" loading="lazy" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
-    + '</div>';
-  if (detail) {
-    html += '<a class="fc-back-float" href="/" title="返回" aria-label="返回">'
-      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>'
-      + '</a>';
-  }
-  html += '</div>';
-
-  html += '<div class="fc-card-body">';
-  html += '<div class="fc-card-head">';
-  html += '<div class="fc-card-name"><p><a href="' + esc(authorUrl) + '">' + esc(author) + '</a></p></div>';
-  html += detail
-    ? '<div class="fc-text fc-detail-text">' + text + '</div>'
-    : '<div class="fc-text fc-fold">' + text + '</div>';
-  if (!detail) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
-  html += '</div>';
-
-  if (!detail) html += players;
-
-  /* 九宫格仅用于列表卡片；详情页图片按正文原样顺排展示 */
-  if (!detail) {
-    const allImages = rendered.images;
-    const shown = allImages.slice(0, 9);
-    const more = allImages.length - shown.length;
-    if (shown.length) {
-      html += '<div class="fc-gallery"';
-      /* 九宫格只渲染前 9 张，但灯箱需要浏览全部图片，故把完整列表写入 data 属性 */
-      if (more > 0) html += ' data-images="' + esc(JSON.stringify(allImages)) + '"';
-      html += '>';
-      shown.forEach(function (src, i) {
-        html += '<div class="fc-photo"><img src="' + esc(src) + '" alt="" loading="lazy">';
-        if (i === 8 && more > 0) html += '<span class="fc-photo-more">+' + more + '</span>';
-        html += '</div>';
-      });
-      html += '</div>';
-    }
-  }
-
-  if (location) {
-    html += '<div class="fc-location"><a>' + esc(location) + '</a></div>';
-  }
-
-  html += '<div class="fc-card-footer">';
-  html += '<div class="fc-card-time"><a href="' + permalink + '"><span data-time="' + post.created + '">' + fmtDate(post.created) + '</span></a></div>';
-  html += '<div class="fc-card-actions">';
-  html += '<div class="fc-action-capsule">';
-  html += '<button class="pill-btn like-btn" type="button" data-cid="' + post.cid + '" data-url="/like.php" aria-label="赞">'
-    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg>'
-    + '<span class="pill-text">赞</span></button><p></p>';
-  html += '<button class="pill-btn comment-btn" type="button" data-cid="' + post.cid + '" aria-label="评论">'
-    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>'
-    + '<span class="pill-text">评论</span></button>';
-  html += '</div>';
-  html += '<div class="fc-action-dots" title="赞、评论"><p class="fc-action-icon"></p><p></p></div>';
-  html += '</div></div>';
-
-  const showPanel = likeNum > 0 || total > 0;
-  html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
-  html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
-    + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
-    + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
-  html += '<div class="fc-inline-list">'
-    + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
-    + '</div>';
-  html += commentForm(post, ctx, detail);
-  html += '</div>';
-
-  html += '</div></article>';
-  return html;
-}
-
-module.exports = {
-  cardHtml,
-  postSearchText
-};
-
-},
-"src/renderCache.js": function (module, exports, require) {
-'use strict';
-
-/* 正文渲染缓存：列表页每篇文章的 markdown/media 解析较重，
-   同一份正文在列表、搜索、详情间重复出现，按内容指纹缓存。 */
-
-const crypto = require('node:crypto');
-
-const MAX_ENTRIES = 200;
-const cache = new Map();
-
-function fingerprint(post) {
-  const text = String((post && post.text) || '');
-  const key = String((post && (post.updated || post.created)) || '') + ':' + text;
-  return crypto.createHash('sha1').update(key).digest('hex');
-}
-
-function get(post, build) {
-  if (!post) return build();
-  const key = fingerprint(post);
-  if (cache.has(key)) return cache.get(key);
-  const value = build();
-  cache.set(key, value);
-  if (cache.size > MAX_ENTRIES) {
-    const oldest = cache.keys().next();
-    if (!oldest.done) cache.delete(oldest.value);
-  }
-  return value;
-}
-
-function clear() {
-  cache.clear();
-}
-
-module.exports = {
-  get,
-  clear,
-  size: function () { return cache.size; }
-};
-
-},
 "src/views/list.js": function (module, exports, require) {
 'use strict';
 
@@ -7900,7 +8001,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/renderCache.js":{},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

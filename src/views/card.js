@@ -120,5 +120,6 @@ function cardHtml(post, detail, ctx) {
 
 module.exports = {
   cardHtml,
-  postSearchText
+  postSearchText,
+  renderPost
 };

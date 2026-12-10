@@ -8,11 +8,12 @@ const { approvedComments, commentsHtml } = require('./comments');
 const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
+const { buildFeed } = require('./feed');
 const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
 const { CDN_DEFAULTS, normalizeBase, normalizeFlavor, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
-const { linkBlank, mediaParse, momentText } = require('./media');
+const { linkBlank, mediaParse } = require('./media');
 const { resolve: resolveMeting } = require('./meting');
 const { handleMetingApi } = require('./metingApi');
 const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
@@ -791,20 +792,7 @@ async function handleRequestInner(req, res) {
 
   /* RSS */
   if (pathname === '/feed.xml') {
-    const base = 'https://' + (req.headers.host || 'localhost');
-    let items = '';
-    state.posts.slice().sort(function (a, b) { return b.created - a.created; }).slice(0, 20).forEach(function (p) {
-      const link = base + '/post/' + p.cid + '/';
-      items += '<item><title>' + esc(p.title) + '</title><link>' + esc(link) + '</link><guid>' + esc(link) + '</guid>'
-        + '<pubDate>' + new Date(p.created * 1000).toUTCString() + '</pubDate>'
-        + '<description>' + esc(momentText(markdownToHtml(mediaParse(p.text)), false).replace(/<[^>]*>/g, '')) + '</description></item>';
-    });
-    const xml = '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel>'
-      + '<title>' + esc(opt('title', 'FriendCircle')) + '</title>'
-      + '<link>' + esc(base + '/') + '</link>'
-      + '<description>' + esc(opt('description', '')) + '</description>'
-      + items + '</channel></rss>';
-    send(res, 200, xml, { 'Content-Type': 'application/rss+xml; charset=utf-8' });
+    send(res, 200, buildFeed(req), { 'Content-Type': 'application/rss+xml; charset=utf-8' });
     return;
   }
 
