@@ -43,6 +43,22 @@ function metingHtml(api) {
   return '<div class="aplayer fc-aplayer fc-aplayer-api" data-api="' + esc(api) + '"></div>';
 }
 
+/* [Music url="..."] 中直接写第三方 Meting API 时按接口渲染（需带 server 与 id 查询参数） */
+function thirdPartyMetingApi(value) {
+  const s = cleanValue(value);
+  if (!/^https?:\/\//i.test(s)) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (u.username || u.password) return '';
+    if (!u.searchParams.get('server') || !u.searchParams.get('id')) return '';
+    u.hash = '';
+    return u.toString();
+  } catch (e) {
+    return '';
+  }
+}
+
 /* 兼容 WordPress / Hexo 常见的 [meting] 标签与 meting api 地址 */
 function metingAttrs(attrs) {
   const a = parseAtts(attrs);
@@ -126,6 +142,9 @@ function mediaParseSegment(html) {
     /* 关键：url 值是 Meting 链接则走 Meting 播放器，否则按普通音频直链渲染 */
     const r = resolveMeting(url);
     if (r) return metingHtml(r.api);
+    /* 第三方 Meting API 直链：带 server 与 id 查询参数时按接口渲染 */
+    const thirdParty = thirdPartyMetingApi(url);
+    if (thirdParty) return metingHtml(thirdParty);
     return aplayerHtml(
       a.title ? cleanValue(a.title) : '',
       a.author ? cleanValue(a.author) : '',
