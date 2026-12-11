@@ -4,6 +4,8 @@
   "private": true,
   "description": "FriendCircle 动态版：原生 Node.js 服务",
   "main": "server.js",
+  "scripts": {
+    "start": "node server.js"  },
   "engines": {
     "node": ">=22.5"
   }
