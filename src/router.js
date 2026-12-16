@@ -23,6 +23,7 @@ const { handleToolParse } = require('./routes/tools');
 const { mailAvatar, opt, ownerAvatar } = require('./site');
 const session = require('./session');
 const { makeAdmin, saveState, state, verifyAdmin } = require('./state');
+const { isRemoteBootFailed } = require('./storage');
 const { serveStatic } = require('./static');
 const { counterStats, recordVisit } = require('./stats');
 const { esc, fmtDate, safeEqual } = require('./utils');
@@ -68,6 +69,30 @@ async function handleRequestInner(req, res) {
   }
 
   if (serveStatic(req, res, pathname)) return;
+
+  /* 远程存储 configured 但暂时不可用：不要进入安装流程，避免空状态覆盖已有数据 */
+  if (!state.installed && isRemoteBootFailed()) {
+    htmlSend(res, [
+      '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">',
+      '<meta name="viewport" content="width=device-width,initial-scale=1">',
+      '<title>数据库未就绪</title>',
+      '<style>body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;max-width:680px;margin:48px auto;padding:0 20px;color:#2b2b2b;line-height:1.75}',
+      'h1{font-size:22px;margin-bottom:8px}code{background:#f2f3f5;padding:2px 6px;border-radius:4px;font-size:.92em}',
+      '.tip{background:#f6ffed;border-left:4px solid #52c41a;padding:12px 16px;margin:18px 0}',
+      '.warn{background:#fff7e6;border-left:4px solid #fa8c16;padding:12px 16px;margin:18px 0}',
+      'ol{padding-left:22px;margin:8px 0}li{margin:6px 0}small{color:#888}</style></head><body>',
+      '<h1>数据库未就绪</h1>',
+      '<div class="tip"><strong>数据仍在数据库中</strong>，只是当前无法连接。安装流程被临时关闭，是为了防止空数据覆盖原有内容。数据库恢复后，刷新页面即可。</div>',
+      '<div class="warn"><strong>如果你确实要重新安装</strong>（会新建空白站点，请先确认不再需要原有数据）：',
+      '<ol>',
+      '<li>删除 <code>/data/storage.json</code></li>',
+      '<li>重启 node 项目</li>',
+      '<li>访问站点，进入安装页</li>',
+      '</ol>',
+      '</div></body></html>'
+    ].join(''), 503);
+    return;
+  }
 
   /* 首次安装：完成前整站只开放 /install */
   if (!state.installed) {

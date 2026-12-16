@@ -89,6 +89,7 @@ let storageCfg = { type: 'sqlite' };
 let storageNote = '';
 let storageReady = false;
 let booted = false;
+let remoteBootFailed = false;
 let timer = null;
 let pushing = false;
 /* 版本号：pending 记录最新待写状态，flushed 记录最后一次成功写入的版本。
@@ -108,6 +109,11 @@ function getStorageNote() {
 
 function getStorageReady() {
   return storageReady;
+}
+
+/* 远程存储暂时不可用时为 true：此时禁止展示安装页或写入空状态 */
+function isRemoteBootFailed() {
+  return remoteBootFailed;
 }
 
 /* 归一化存储配置；缺少必要字段返回 null */
@@ -368,8 +374,27 @@ async function bootStorage() {
     return;
   }
 
+  remoteBootFailed = false;
   try {
-    const loaded = await relRemoteLoad(storageCfg);
+    /* 开机时数据库可能还没就绪：先重试等待，避免误判为空站点 */
+    let loaded = null;
+    let lastError = null;
+    const maxAttempts = 10;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        loaded = await relRemoteLoad(storageCfg);
+        lastError = null;
+        break;
+      } catch (e) {
+        lastError = e;
+        console.error('关系型存储连接失败（第 ' + attempt + ' 次）: ' + (e && e.message ? e.message : e));
+        if (attempt < maxAttempts) {
+          const delay = Math.min(1000 * Math.pow(1.5, attempt - 1), 8000);
+          await new Promise(function (resolve) { setTimeout(resolve, delay); });
+        }
+      }
+    }
+    if (lastError) throw lastError;
     if (loaded) {
       replaceState(loaded);
       markSnap();
@@ -380,19 +405,25 @@ async function bootStorage() {
       console.log('持久化: 关系型分表（' + storageCfg.type + '），已初始化');
     }
     saveStorageFile(storageCfg);
+    storageReady = true;
+    booted = true;
+    usePersister();
+    return;
   } catch (e) {
-    storageNote = storageCfg.type + ' 初始化失败：' + e.message;
-    console.error('关系型分表初始化失败:', e.message);
+    /* 数据库暂时不可用时不进入安装流程，也不启用写入，防止空状态覆盖已有数据 */
+    remoteBootFailed = true;
+    storageReady = true;
+    storageNote = storageCfg.type + ' 初始化失败，等待数据库恢复：' + (e && e.message ? e.message : e);
+    console.error('关系型分表初始化失败:', e && e.message ? e.message : e);
   }
-  storageReady = true;
-  booted = true;
-  usePersister();
 }
+
 
 /* 安装完成后切换到目标存储并整份写入 */
 async function installStorage(cfg, data) {
   storageCfg = cfg;
   storageNote = '';
+  remoteBootFailed = false;
   Object.keys(relSnap).forEach(function (k) { relSnap[k] = new Map(); });
   if (cfg.type === 'sqlite') {
     const conn = openDb();
@@ -421,6 +452,7 @@ module.exports = {
   getStorage,
   getStorageNote,
   getStorageReady,
+  isRemoteBootFailed,
   relRemoteLoad,
   relRemoteWrite,
   bootStorage,
@@ -1600,6 +1632,7 @@ const { handleToolParse } = require('./routes/tools');
 const { mailAvatar, opt, ownerAvatar } = require('./site');
 const session = require('./session');
 const { makeAdmin, saveState, state, verifyAdmin } = require('./state');
+const { isRemoteBootFailed } = require('./storage');
 const { serveStatic } = require('./static');
 const { counterStats, recordVisit } = require('./stats');
 const { esc, fmtDate, safeEqual } = require('./utils');
@@ -1645,6 +1678,30 @@ async function handleRequestInner(req, res) {
   }
 
   if (serveStatic(req, res, pathname)) return;
+
+  /* 远程存储 configured 但暂时不可用：不要进入安装流程，避免空状态覆盖已有数据 */
+  if (!state.installed && isRemoteBootFailed()) {
+    htmlSend(res, [
+      '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">',
+      '<meta name="viewport" content="width=device-width,initial-scale=1">',
+      '<title>数据库未就绪</title>',
+      '<style>body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;max-width:680px;margin:48px auto;padding:0 20px;color:#2b2b2b;line-height:1.75}',
+      'h1{font-size:22px;margin-bottom:8px}code{background:#f2f3f5;padding:2px 6px;border-radius:4px;font-size:.92em}',
+      '.tip{background:#f6ffed;border-left:4px solid #52c41a;padding:12px 16px;margin:18px 0}',
+      '.warn{background:#fff7e6;border-left:4px solid #fa8c16;padding:12px 16px;margin:18px 0}',
+      'ol{padding-left:22px;margin:8px 0}li{margin:6px 0}small{color:#888}</style></head><body>',
+      '<h1>数据库未就绪</h1>',
+      '<div class="tip"><strong>数据仍在数据库中</strong>，只是当前无法连接。安装流程被临时关闭，是为了防止空数据覆盖原有内容。数据库恢复后，刷新页面即可。</div>',
+      '<div class="warn"><strong>如果你确实要重新安装</strong>（会新建空白站点，请先确认不再需要原有数据）：',
+      '<ol>',
+      '<li>删除 <code>/data/storage.json</code></li>',
+      '<li>重启 node 项目</li>',
+      '<li>访问站点，进入安装页</li>',
+      '</ol>',
+      '</div></body></html>'
+    ].join(''), 503);
+    return;
+  }
 
   /* 首次安装：完成前整站只开放 /install */
   if (!state.installed) {
@@ -8020,7 +8077,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

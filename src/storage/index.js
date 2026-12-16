@@ -17,6 +17,7 @@ let storageCfg = { type: 'sqlite' };
 let storageNote = '';
 let storageReady = false;
 let booted = false;
+let remoteBootFailed = false;
 let timer = null;
 let pushing = false;
 /* 版本号：pending 记录最新待写状态，flushed 记录最后一次成功写入的版本。
@@ -36,6 +37,11 @@ function getStorageNote() {
 
 function getStorageReady() {
   return storageReady;
+}
+
+/* 远程存储暂时不可用时为 true：此时禁止展示安装页或写入空状态 */
+function isRemoteBootFailed() {
+  return remoteBootFailed;
 }
 
 /* 归一化存储配置；缺少必要字段返回 null */
@@ -296,8 +302,27 @@ async function bootStorage() {
     return;
   }
 
+  remoteBootFailed = false;
   try {
-    const loaded = await relRemoteLoad(storageCfg);
+    /* 开机时数据库可能还没就绪：先重试等待，避免误判为空站点 */
+    let loaded = null;
+    let lastError = null;
+    const maxAttempts = 10;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        loaded = await relRemoteLoad(storageCfg);
+        lastError = null;
+        break;
+      } catch (e) {
+        lastError = e;
+        console.error('关系型存储连接失败（第 ' + attempt + ' 次）: ' + (e && e.message ? e.message : e));
+        if (attempt < maxAttempts) {
+          const delay = Math.min(1000 * Math.pow(1.5, attempt - 1), 8000);
+          await new Promise(function (resolve) { setTimeout(resolve, delay); });
+        }
+      }
+    }
+    if (lastError) throw lastError;
     if (loaded) {
       replaceState(loaded);
       markSnap();
@@ -308,19 +333,25 @@ async function bootStorage() {
       console.log('持久化: 关系型分表（' + storageCfg.type + '），已初始化');
     }
     saveStorageFile(storageCfg);
+    storageReady = true;
+    booted = true;
+    usePersister();
+    return;
   } catch (e) {
-    storageNote = storageCfg.type + ' 初始化失败：' + e.message;
-    console.error('关系型分表初始化失败:', e.message);
+    /* 数据库暂时不可用时不进入安装流程，也不启用写入，防止空状态覆盖已有数据 */
+    remoteBootFailed = true;
+    storageReady = true;
+    storageNote = storageCfg.type + ' 初始化失败，等待数据库恢复：' + (e && e.message ? e.message : e);
+    console.error('关系型分表初始化失败:', e && e.message ? e.message : e);
   }
-  storageReady = true;
-  booted = true;
-  usePersister();
 }
+
 
 /* 安装完成后切换到目标存储并整份写入 */
 async function installStorage(cfg, data) {
   storageCfg = cfg;
   storageNote = '';
+  remoteBootFailed = false;
   Object.keys(relSnap).forEach(function (k) { relSnap[k] = new Map(); });
   if (cfg.type === 'sqlite') {
     const conn = openDb();
@@ -349,6 +380,7 @@ module.exports = {
   getStorage,
   getStorageNote,
   getStorageReady,
+  isRemoteBootFailed,
   relRemoteLoad,
   relRemoteWrite,
   bootStorage,
