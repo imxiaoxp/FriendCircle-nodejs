@@ -111,7 +111,7 @@ DOUYIN_COOKIE=
 ## 短代码与音乐
 
 - 音频直链：`[Music url="https://example.com/a.mp3" title="歌名" author="歌手" pic="封面"]`
-- Meting：`[Music url="/meting/api?server=netease&type=song&id=591321"]`，也支持 `[Music]音乐平台分享链接[/Music]`
+- Meting：`[Music url="/meting/api?server=netease&type=song&id=591321"]`（`url` 也支持第三方 Meting API 地址），也支持 `[Music]音乐平台分享链接[/Music]`
 - 内置 API：`/meting/api?server=netease&type=song&id=<ID>`；`server` 可选 netease / tencent / kuwo，`type` 可选 song / playlist / album / artist / url / pic / lrc
 - 视频：`[Video ...]`；采集结果插入 `[play]播放地址[/play]`
 
