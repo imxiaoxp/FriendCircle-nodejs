@@ -14,6 +14,7 @@ const LIMITS = {
   captcha: { max: 60, windowMs: 60 * 1000 },
   comment: { max: 10, windowMs: 60 * 1000 },
   like: { max: 60, windowMs: 60 * 1000 },
+  linkPreview: { max: 40, windowMs: 60 * 1000 },
   install: { max: 10, windowMs: 60 * 60 * 1000 }
 };
 

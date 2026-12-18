@@ -5,6 +5,7 @@
 ## 功能
 
 - 动态发布/编辑/删除，支持 Markdown、HTML 与 `[Music]`、`[Video]`、`[play]` 短代码
+- 正文链接卡片：独立成行的 Markdown 链接自动渲染为长条卡片，网页抓取标题/描述/图标，文件链接显示下载卡片
 - 评论、回复、审核、点赞、访问统计、RSS（`/feed.xml`）
 - 注册登录、找回密码、邮箱/图形验证码、邮件提醒
 - 内置 Meting API（网易云 / QQ 音乐 / 酷我），不依赖第三方节点
@@ -27,6 +28,8 @@ src/
   auth.js  mail.js  captcha.js  emoji.js  markdown.js
   site.js  static.js  http.js  utils.js
   media.js  comments.js  stats.js  bili.js  parse.js  collect.js
+  linkPreview.js          链接卡片：链接提取、og 抓取、卡片 HTML
+  urlSafety.js            出站请求 SSRF 防护
   storage/                存储层
     index.js              存储选择、启动加载、防抖写入
     model.js              分表模型与差异计算
@@ -117,12 +120,28 @@ DOUYIN_COOKIE=
 - 内置 API：`/meting/api?server=netease&type=song&id=<ID>`；`server` 可选 netease / tencent / kuwo，`type` 可选 song / playlist / album / artist / url / pic / lrc
 - 视频：`[Video ...]`；采集结果插入 `[play]播放地址[/play]`
 
+## 链接卡片
+
+正文中**独占一行**的 Markdown 链接会自动渲染为长条卡片：
+
+```markdown
+[Typecho 官网](https://typecho.org)
+[安装包下载](https://example.com/files/build.zip)
+```
+
+- 仅在整行只有一个 `[文字](https://...)` 时生成卡片；行内夹带其它文字的链接保持普通超链接，裸 URL、图片 `![alt](url)` 与 `[play]`、`[Video]`、`[Music]` 短代码里的地址都不生成卡片，重复链接自动去重
+- 网页卡片：服务端抓取 `og:title` / `og:description` / 站点图标（图标转 data URI 内联显示，规避跨域与防盗链），标题缺失时回退为链接文字或域名
+- 文件卡片：链接以压缩包、安装包、文档、音视频等扩展名结尾，或响应头为附件下载时，直接显示「文件下载」卡片，无需等待抓取
+- 列表页卡片统一追加在正文下方，并移除正文中对应链接的文字以免重复；详情页卡片出现在原文对应位置
+- 抓取接口 `GET /tools/link-preview?url=<地址>`：按 IP 限流 40 次/分钟，结果缓存 1 小时（失败仅缓存 30 秒），出站请求走 SSRF 防护，内网与保留地址会被拒绝
+
 ## 常见问题
 
 - **打开站点显示「数据库未就绪」（503）**：远程数据库在启动阶段不可用，程序已自动重试仍未连上，因此暂停安装流程、不写入空数据。先恢复数据库连通（检查地址、账号、驱动与网络），再刷新页面；确认不再需要原有数据后，删除 `data/storage.json` 并重启进程才会重新进入安装页。
 - **重启后回到安装页**：说明当前没有可用存储配置，检查 `data/storage.json` 或环境变量、数据库连通性与驱动。数据仍在原库中，不要重新安装覆盖。
 - **MySQL `caching_sha2_password` 错误**：安装时启用 TLS，或将用户改为 `mysql_native_password`。
 - **视频采集超时**：在服务器上用 `curl` 验证采集 API 是否可达；服务器无法访问时，与站点是否 HTTPS 无关。
+- **链接卡片显示「预览加载失败」**：卡片仍可点击，描述处给出失败原因，多为抓取超时、证书异常、域名解析失败或被 SSRF 防护拦截（内网、回环地址）。可先在服务器上用 `curl` 确认该地址可达。
 - **重新构建后数据丢失**：`build.sh` 保留 `dist/data/`，但手动删除 `dist/data/` 或部署时漏传该目录会导致丢失。迁移时请一并复制 `data.db`、`data.db-wal`、`data.db-shm` 和 `storage.json`。
 
 ## 安全

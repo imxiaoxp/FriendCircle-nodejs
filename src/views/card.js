@@ -5,22 +5,55 @@ const { owoReplace } = require('../emoji');
 const { markdownToHtml } = require('../markdown');
 const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('../media');
 const renderCache = require('../renderCache');
+const { extractLinks, linkCardHtml, linkCardsHtml, linkKey } = require('../linkPreview');
 const { mailAvatar, opt, siteMailAvatar } = require('../site');
 const { state } = require('../state');
 const { esc, fmtDate } = require('../utils');
+
+/* 列表正文：已生成长条卡片的 markdown 链接整段移除（连纯文字也不保留），
+   内容统一由卡片展示，避免正文与卡片重复。仅删除能匹配到卡片 URL 的 [文字](url)，
+   保留脚注、图片与其它超链接；删除后合并产生的新空格。 */
+function stripCardLinks(html, links) {
+  if (!Array.isArray(links) || !links.length || String(html).indexOf('<a') === -1) return String(html);
+  const keys = new Set();
+  links.forEach(function (l) { const k = linkKey(l.url); if (k) keys.add(k); });
+  if (!keys.size) return String(html);
+  const out = String(html).replace(/<a\s[^>]*\bhref="([^"]*)"[^>]*>[\s\S]*?<\/a>/gi, function (m, href) {
+    const k = linkKey(href);
+    return k && keys.has(k) ? '' : m;
+  });
+  return out.replace(/[ \t]{2,}/g, ' ');
+}
+
+/* 详情正文：把命中长条卡片的 markdown 链接就地替换为单张卡片，卡片出现在原文对应位置，
+   其余文字与脚注保持不动。列表页改用 stripCardLinks + 末尾统一追加，互不影响。 */
+function inlineCardLinks(html, links) {
+  if (!Array.isArray(links) || !links.length || String(html).indexOf('<a') === -1) return String(html);
+  const map = new Map();
+  links.forEach(function (l) { const k = linkKey(l.url); if (k) map.set(k, l); });
+  if (!map.size) return String(html);
+  return String(html).replace(/<a\s[^>]*\bhref="([^"]*)"[^>]*>[\s\S]*?<\/a>/gi, function (m, href) {
+    const k = linkKey(href);
+    const item = k && map.get(k);
+    return item ? linkCardHtml(item) : m;
+  });
+}
 
 /* 正文解析结果按内容指纹缓存，列表/搜索/详情重复渲染时不再重复解析 */
 function renderPost(post) {
   return renderCache.get(post, function () {
     const raw = markdownToHtml(mediaParse(post.text));
     const extracted = extractPlayers(raw);
+    const links = extractLinks(post.text);
+    const listHtml = momentText(extracted[1], true);
     return {
       raw: raw,
-      detail: owoReplace(linkBlank(raw)),
+      detail: owoReplace(inlineCardLinks(linkBlank(raw), links)),
       players: extracted[0].replace(/<div class="video-tabs">[\s\S]*?<\/div>/g, ''),
-      list: owoReplace(momentText(extracted[1], true)),
+      list: owoReplace(stripCardLinks(listHtml, links)),
       search: momentText(mediaParse(post.text), false),
-      images: images(raw)
+      images: images(raw),
+      links: links
     };
   });
 }
@@ -88,6 +121,9 @@ function cardHtml(post, detail, ctx) {
   if (location) {
     html += '<div class="fc-location"><a>' + esc(location) + '</a></div>';
   }
+
+  /* 列表卡片：正文下方的长条链接卡片（网页占位异步填充，文件直接渲染） */
+  if (!detail) html += linkCardsHtml(rendered.links);
 
   html += '<div class="fc-card-footer">';
   html += '<div class="fc-card-time"><a href="' + permalink + '"><span data-time="' + post.created + '">' + fmtDate(post.created) + '</span></a></div>';

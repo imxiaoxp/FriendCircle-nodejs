@@ -20,6 +20,7 @@ const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
 const rateLimit = require('./rateLimit');
 const { handleInstall } = require('./routes/install');
 const { handleToolParse } = require('./routes/tools');
+const { fetchLinkMeta } = require('./linkPreview');
 const { mailAvatar, opt, ownerAvatar } = require('./site');
 const session = require('./session');
 const { makeAdmin, saveState, state, verifyAdmin } = require('./state');
@@ -353,6 +354,14 @@ async function handleRequestInner(req, res) {
   }
   if (req.method === 'POST' && pathname === '/tools/parse') {
     handleToolParse(req, res);
+    return;
+  }
+  /* 链接预览：公开只读，服务端代为抓取 og 信息（含 SSRF 防护与限流） */
+  if (req.method === 'GET' && pathname === '/tools/link-preview') {
+    const rate = rateLimit.consume(req, 'linkPreview');
+    if (!rate.ok) { tooMany(res, rate, true); return; }
+    const meta = await fetchLinkMeta(u.searchParams.get('url') || '');
+    jsonSend(res, 200, meta, { 'Cache-Control': 'public, max-age=3600' });
     return;
   }
   if (pathname === '/admin/logout') {
