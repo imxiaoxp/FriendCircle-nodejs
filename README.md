@@ -95,6 +95,8 @@ DOUYIN_COOKIE=
 - `FC_TRUST_PROXY` 默认为空，不信任 `X-Forwarded-For`；仅在来源匹配时才用它识别访客 IP
 - `node server.js` 不会自动读取 `.env.local`，如需使用请执行 `node --env-file=.env.local server.js`
 - 关系型分表：`fc_meta`、`fc_settings`、`fc_users`、`fc_posts`、`fc_comments`、`fc_pages`、`fc_likes`、`fc_visits`；MySQL / PostgreSQL 自动建表，Supabase 需先执行 `supabase-schema.sql`
+- 启动时若已配置远程存储但连接失败，会先自动重试（最多 10 次，间隔从 1 秒逐步放宽到 8 秒）；仍失败则暂时关闭安装流程，站点返回 503「数据库未就绪」提示，不写入空数据，避免覆盖原有内容
+- 数据库恢复后刷新页面即可正常访问；确实需要重新安装时，先删除 `data/storage.json`（`dist` 模式为 `dist/data/storage.json`）并重启进程，才会重新出现安装页
 - `data/storage.json` 含数据库密码，请勿提交或泄露
 
 ## 后台设置
@@ -117,7 +119,8 @@ DOUYIN_COOKIE=
 
 ## 常见问题
 
-- **重启后回到安装页**：检查 `data/storage.json` 或环境变量、数据库连通性与驱动。数据仍在原库中，不要重新安装覆盖。
+- **打开站点显示「数据库未就绪」（503）**：远程数据库在启动阶段不可用，程序已自动重试仍未连上，因此暂停安装流程、不写入空数据。先恢复数据库连通（检查地址、账号、驱动与网络），再刷新页面；确认不再需要原有数据后，删除 `data/storage.json` 并重启进程才会重新进入安装页。
+- **重启后回到安装页**：说明当前没有可用存储配置，检查 `data/storage.json` 或环境变量、数据库连通性与驱动。数据仍在原库中，不要重新安装覆盖。
 - **MySQL `caching_sha2_password` 错误**：安装时启用 TLS，或将用户改为 `mysql_native_password`。
 - **视频采集超时**：在服务器上用 `curl` 验证采集 API 是否可达；服务器无法访问时，与站点是否 HTTPS 无关。
 - **重新构建后数据丢失**：`build.sh` 保留 `dist/data/`，但手动删除 `dist/data/` 或部署时漏传该目录会导致丢失。迁移时请一并复制 `data.db`、`data.db-wal`、`data.db-shm` 和 `storage.json`。
