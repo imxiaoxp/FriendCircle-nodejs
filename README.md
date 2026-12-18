@@ -1,6 +1,6 @@
 # FriendCircle Node
 
-原生 Node.js 实现的朋友圈动态站，零前端构建，打包后为单文件 `dist/server.js`。当前版本：`2.1.0`。
+原生 Node.js 实现的朋友圈动态站，零前端构建，打包后为单文件 `dist/server.js`。当前版本：`2.2.0`。
 
 ## 功能
 
