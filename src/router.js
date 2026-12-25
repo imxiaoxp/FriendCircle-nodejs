@@ -9,11 +9,13 @@ const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
 const { buildFeed } = require('./feed');
-const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
+const { htmlSend, jsonSend, parseCookies, readBody, redirect, send } = require('./http');
 const { CDN_DEFAULTS, normalizeBase, normalizeFlavor, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
+const { syncUserContent } = require('./nickname');
 const { linkBlank, mediaParse } = require('./media');
+const postAccess = require('./postAccess');
 const { resolve: resolveMeting } = require('./meting');
 const { handleMetingApi } = require('./metingApi');
 const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
@@ -33,7 +35,7 @@ const { forgotPage, installPage, loginPage } = require('./views/admin/auth');
 const { adminAccountPage, adminCommentEditPage, adminCommentsPage, adminEditor, adminPostsPage, adminSettingsPage, adminTop, adminUserEditPage, adminUsersPage } = require('./views/admin/pages');
 const { adminShell } = require('./views/admin/shell');
 const { adminToolsPage } = require('./views/admin/tools');
-const { cardHtml, postSearchText } = require('./views/card');
+const { cardHtml, postSearchText, unlockPage } = require('./views/card');
 const { listBody, requestCtx } = require('./views/list');
 const { shell } = require('./views/shell');
 
@@ -487,14 +489,10 @@ async function handleRequestInner(req, res) {
           return;
         }
         if (mailTaken(mail, me.uid)) { htmlSend(res, adminAccountPage('该邮箱已被其他账号使用', '', me)); return; }
+        const oldMail = me.mail;
         me.nickname = nickname;
         me.mail = mail;
-        state.posts.forEach(function (p) {
-          if (Number(p.uid) === Number(me.uid)) { p.author = nickname; p.mail = mail; }
-        });
-        state.comments.forEach(function (c) {
-          if (Number(c.uid) === Number(me.uid)) { c.author = nickname; c.mail = mail; }
-        });
+        syncUserContent(state, me, nickname, mail, [oldMail]);
         saveState();
         redirect(res, '/admin/account?ok=1');
       });
@@ -532,9 +530,22 @@ async function handleRequestInner(req, res) {
           post.text = text;
           post.location = (body.get('location') || '').trim();
           post.commentsOpen = body.get('commentsOpen') === '1';
+          post.hidden = body.get('hidden') === '1';
+          const clearEnc = body.get('clearEnc') === '1';
+          const newPwd = body.get('encPassword') || '';
+          if (clearEnc || newPwd) {
+            if (!clearEnc && newPwd) {
+              const h = postAccess.hashPassword(newPwd);
+              post.encSalt = h.salt;
+              post.encHash = h.hash;
+            } else {
+              delete post.encSalt;
+              delete post.encHash;
+            }
+          }
         } else {
           const nextCid = state.posts.reduce(function (m, p) { return Math.max(m, p.cid); }, 0) + 1;
-          state.posts.push({
+          const newPost = {
             cid: nextCid,
             uid: me.uid,
             title: title,
@@ -544,8 +555,16 @@ async function handleRequestInner(req, res) {
             author: me.nickname || me.username,
             mail: me.mail || '',
             commentsOpen: body.get('commentsOpen') === '1',
+            hidden: body.get('hidden') === '1',
             text: text
-          });
+          };
+          const newPwd = body.get('encPassword') || '';
+          if (newPwd) {
+            const h = postAccess.hashPassword(newPwd);
+            newPost.encSalt = h.salt;
+            newPost.encHash = h.hash;
+          }
+          state.posts.push(newPost);
         }
         saveState();
         redirect(res, '/admin/posts');
@@ -617,6 +636,7 @@ async function handleRequestInner(req, res) {
             return;
           }
         }
+        const oldMail = target.mail;
         target.nickname = nickname;
         target.mail = mail;
         const prevRole = target.role;
@@ -626,12 +646,7 @@ async function handleRequestInner(req, res) {
           target.salt = pwd.salt;
           target.hash = pwd.hash;
         }
-        state.posts.forEach(function (p) {
-          if (Number(p.uid) === Number(target.uid)) { p.author = nickname; p.mail = mail; }
-        });
-        state.comments.forEach(function (c) {
-          if (Number(c.uid) === Number(target.uid)) { c.author = nickname; c.mail = mail; }
-        });
+        syncUserContent(state, target, nickname, mail, [oldMail]);
         saveState();
         if (password || (Number(target.uid) !== Number(me.uid) && prevRole !== role)) {
           session.deleteUserSessions(target.uid, Number(target.uid) === Number(me.uid) ? session.currentToken(req) : '');
@@ -724,9 +739,7 @@ async function handleRequestInner(req, res) {
           const adm = state.users.find(function (x) { return x.role === 'admin'; });
           if (adm && adm.nickname === oldNickname && state.site.nickname && state.site.nickname !== oldNickname) {
             adm.nickname = state.site.nickname;
-            state.posts.forEach(function (p) {
-              if (Number(p.uid) === Number(adm.uid)) p.author = adm.nickname;
-            });
+            syncUserContent(state, adm, adm.nickname);
           }
         }
         if (has('coverType')) {
@@ -737,6 +750,7 @@ async function handleRequestInner(req, res) {
         }
         if (has('inlineComments')) state.site.inlineComments = Math.max(1, Number(body.get('inlineComments')) || 5);
         if (has('counterEnabled')) state.site.counterEnabled = body.get('counterEnabled') === '0' ? '0' : '1';
+        if (has('rssEnabled')) state.site.rssEnabled = body.get('rssEnabled') === '1' ? '1' : '0';
         if (has('registerEnabled')) state.site.registerEnabled = body.get('registerEnabled') === '1' ? '1' : '0';
         if (has('commentReview')) state.site.commentReview = body.get('commentReview') === '1' ? '1' : '0';
         if (has('loginBg')) state.site.loginBg = String(body.get('loginBg') || '').trim();
@@ -830,13 +844,52 @@ async function handleRequestInner(req, res) {
     return;
   }
 
+  /* 加密动态解锁 */
+  const unlockMatch = pathname.match(/^\/post\/(\d+)\/unlock$/);
+  if (unlockMatch && req.method === 'POST') {
+    const l = rateLimit.consume(req, 'unlock');
+    if (!l.ok) { tooMany(res, l); return; }
+    readBody(req).then(function (body) {
+      const cid = Number(unlockMatch[1]);
+      const post = state.posts.find(function (p) { return p.cid === cid; });
+      if (!post || Number(body.get('cid') || 0) !== cid) { notFound(req, res); return; }
+      const back = postAccess.safeBack(body.get('back'), '/post/' + cid + '/');
+      const ajax = body.get('ajax') === '1' || String(req.headers['x-requested-with'] || '') === 'XMLHttpRequest';
+      if (!safeEqual(body.get('csrf') || '', csrf())) {
+        const msg = '页面已过期，请重试';
+        if (ajax) { jsonSend(res, 400, { ok: false, error: msg }); return; }
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 400);
+        return;
+      }
+      if (!postAccess.verifyPassword(post, body.get('password') || '')) {
+        const msg = '密码不正确，请重试';
+        if (ajax) { jsonSend(res, 403, { ok: false, error: msg }); return; }
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 403);
+        return;
+      }
+      if (ajax) { jsonSend(res, { ok: true, back: back }, { 'Set-Cookie': postAccess.unlockCookie(cid) }); return; }
+      redirect(res, back, [postAccess.unlockCookie(cid)]);
+    });
+    return;
+  }
+
   /* 详情 */
   const postMatch = pathname.match(/^\/post\/(\d+)$/);
   if (postMatch) {
     const post = state.posts.find(function (p) { return p.cid === Number(postMatch[1]); });
     if (!post) { notFound(req, res); return; }
-    recordVisit(req);
+    const me = currentUser(req);
+    /* 隐藏动态：未登录访客一律 404，不泄露存在 */
+    if (postAccess.isHidden(post) && !postAccess.canBypassHidden(me)) { notFound(req, res); return; }
+    /* 加密动态：未解锁且非作者/超管时显示解锁表单，不渲染正文 */
     const ctx = requestCtx(req);
+    if (postAccess.isEncrypted(post) && !postAccess.canBypassLock(me, post)
+      && !postAccess.isUnlocked(parseCookies(req), post.cid)) {
+      const body = unlockPage(post, '', ctx);
+      htmlSend(res, shell({ archiveTitle: '加密动态', body: body, admin: isAdmin(req) }));
+      return;
+    }
+    recordVisit(req);
     const body = '<div class="fc-detail-bar"><a class="fc-detail-back" href="/">'
       + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>返回</a>'
       + '<span class="fc-detail-title">详情</span></div>'
@@ -866,8 +919,8 @@ async function handleRequestInner(req, res) {
     return;
   }
 
-  /* 归档 / 首页 / 搜索 */
-  let posts = state.posts.slice();
+  /* 归档 / 首页 / 搜索：隐藏动态对未登录访客不可见 */
+  let posts = postAccess.visiblePosts(state.posts, currentUser(req));
   let archiveTitle = '';
   let isIndex = true;
   const search = u.searchParams.get('s') || '';
@@ -877,8 +930,12 @@ async function handleRequestInner(req, res) {
     isIndex = false;
     archiveTitle = '搜索：' + search;
     const kw = search.toLowerCase();
+    const me = currentUser(req);
+    const cookies = parseCookies(req);
     posts = posts.filter(function (p) {
-      return (p.title + ' ' + postSearchText(p)).toLowerCase().indexOf(kw) !== -1;
+      /* 未解锁的加密动态仅按标题匹配，避免正文关键词侧信道泄露 */
+      const body = postAccess.canReadBody(me, cookies, p) ? postSearchText(p) : '';
+      return (p.title + ' ' + body).toLowerCase().indexOf(kw) !== -1;
     });
     filterQuery = 's=' + encodeURIComponent(search);
   } else if (pathname.indexOf('/date/') === 0) {
@@ -928,7 +985,15 @@ function handleLike(req, res) {
     const cid = Number(body.get('cid') || 0);
     const cancel = body.get('cancel') === '1';
     const key = String(cid);
-    if (!cid || !state.posts.some(function (p) { return p.cid === cid; })) {
+    const target = state.posts.find(function (p) { return p.cid === cid; });
+    if (!cid || !target) {
+      jsonSend(res, { error: '动态不存在' });
+      return;
+    }
+    const me = currentUser(req);
+    if (postAccess.isHidden(target) && !postAccess.canBypassHidden(me)
+      || postAccess.isEncrypted(target) && !postAccess.canBypassLock(me, target)
+        && !postAccess.isUnlocked(parseCookies(req), cid)) {
       jsonSend(res, { error: '动态不存在' });
       return;
     }
@@ -959,6 +1024,13 @@ function handleComment(req, res) {
     const cid = Number(body.get('cid') || 0);
     const post = state.posts.find(function (p) { return p.cid === cid; });
     if (!post) { jsonSend(res, { error: '动态不存在' }); return; }
+    const viewer = currentUser(req);
+    if (postAccess.isHidden(post) && !postAccess.canBypassHidden(viewer)
+      || postAccess.isEncrypted(post) && !postAccess.canBypassLock(viewer, post)
+        && !postAccess.isUnlocked(parseCookies(req), cid)) {
+      jsonSend(res, { error: '动态不存在' });
+      return;
+    }
     if (!post.commentsOpen) { jsonSend(res, { error: '评论已关闭' }); return; }
     if (!safeEqual(body.get('_') || '', csrf())) {
       jsonSend(res, { error: '页面已过期，请刷新后重试' });

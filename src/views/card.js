@@ -1,11 +1,13 @@
 'use strict';
 
+const { csrfInput } = require('../auth');
 const { approvedComments, commentForm, commentsHtml } = require('../comments');
 const { owoReplace } = require('../emoji');
 const { markdownToHtml } = require('../markdown');
 const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('../media');
 const renderCache = require('../renderCache');
 const { extractLinks, linkCardHtml, linkCardsHtml, linkKey } = require('../linkPreview');
+const postAccess = require('../postAccess');
 const { mailAvatar, opt, siteMailAvatar } = require('../site');
 const { state } = require('../state');
 const { esc, fmtDate } = require('../utils');
@@ -64,9 +66,26 @@ function postSearchText(post) {
 }
 
 function cardHtml(post, detail, ctx) {
+  /* 列表中的加密动态：已解锁（或作者/超管）正常渲染，其余只显示标题 + 提示 */
+  const unlocked = postAccess.canBypassLock(ctx && ctx.me, post)
+    || postAccess.isUnlocked(ctx && ctx.cookies, post.cid);
+  const lockedInList = !detail && postAccess.isEncrypted(post) && !unlocked;
   const rendered = renderPost(post);
-  const text = detail ? rendered.detail : rendered.list;
-  const players = detail ? '' : rendered.players;
+  const back = (ctx && ctx.path) || '/';
+  const text = lockedInList
+    ? '<p class="fc-locked-note">' + esc(post.title || ('动态 #' + post.cid)) + '</p>'
+      + '<p class="fc-locked-hint">这条动态已加密，请输入访问密码查看</p>'
+      + '<form class="fc-unlock-form fc-unlock-inline" method="post" action="/post/' + post.cid + '/unlock">'
+      + csrfInput()
+      + '<input type="hidden" name="cid" value="' + post.cid + '">'
+      + '<input type="hidden" name="back" value="' + esc(back) + '">'
+      + '<div class="fc-unlock-row">'
+      + '<input type="password" name="password" placeholder="请输入访问密码" autocomplete="current-password" required>'
+      + '<button class="fc-unlock-submit" type="submit">解锁查看</button></div>'
+      + '<p class="fc-unlock-tip">解锁后 7 天内无需重复输入</p>'
+      + '</form>'
+    : (detail ? rendered.detail : rendered.list);
+  const players = detail || lockedInList ? '' : rendered.players;
 
   const likeNum = Number(state.likes[String(post.cid)] || 0);
   const total = approvedComments(post.cid).length;
@@ -93,14 +112,16 @@ function cardHtml(post, detail, ctx) {
   html += '<div class="fc-card-name"><p><a href="' + esc(authorUrl) + '">' + esc(author) + '</a></p></div>';
   html += detail
     ? '<div class="fc-text fc-detail-text">' + text + '</div>'
-    : '<div class="fc-text fc-fold">' + text + '</div>';
-  if (!detail) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
+    : (lockedInList
+      ? '<div class="fc-text fc-locked-card">' + text + '</div>'
+      : '<div class="fc-text fc-fold">' + text + '</div>');
+  if (!detail && !lockedInList) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
   html += '</div>';
 
-  if (!detail) html += players;
+  if (!detail && !lockedInList) html += players;
 
   /* 九宫格仅用于列表卡片；详情页图片按正文原样顺排展示 */
-  if (!detail) {
+  if (!detail && !lockedInList) {
     const allImages = rendered.images;
     const shown = allImages.slice(0, 9);
     const more = allImages.length - shown.length;
@@ -123,7 +144,7 @@ function cardHtml(post, detail, ctx) {
   }
 
   /* 列表卡片：正文下方的长条链接卡片（网页占位异步填充，文件直接渲染） */
-  if (!detail) html += linkCardsHtml(rendered.links);
+  if (!detail && !lockedInList) html += linkCardsHtml(rendered.links);
 
   html += '<div class="fc-card-footer">';
   html += '<div class="fc-card-time"><a href="' + permalink + '"><span data-time="' + post.created + '">' + fmtDate(post.created) + '</span></a></div>';
@@ -140,22 +161,50 @@ function cardHtml(post, detail, ctx) {
   html += '</div></div>';
 
   const showPanel = likeNum > 0 || total > 0;
-  html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
-  html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
-    + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
-    + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
-  html += '<div class="fc-inline-list">'
-    + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
-    + '</div>';
-  html += commentForm(post, ctx, detail);
-  html += '</div>';
+  if (!lockedInList) {
+    html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
+    html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
+      + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
+      + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
+    html += '<div class="fc-inline-list">'
+      + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
+      + '</div>';
+    html += commentForm(post, ctx, detail);
+    html += '</div>';
+  }
 
   html += '</div></article>';
+  return html;
+}
+
+/* 加密动态的解锁页：只显示标题与密码表单，正文不渲染 */
+function unlockPage(post, error, ctx, back) {
+  let html = '<div class="fc-detail-bar"><a class="fc-detail-back" href="/">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>返回</a>'
+    + '<span class="fc-detail-title">加密动态</span></div>';
+  html += '<article class="fc-card"><div class="fc-card-body"><div class="fc-card-head">';
+  html += '<div class="fc-card-name fc-unlock-name"><p>' + esc(post.title || ('动态 #' + post.cid)) + '</p></div>';
+  html += '<div class="fc-unlock-box"><div class="fc-unlock-icon">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+    + '</div><h2 class="fc-unlock-title">加密动态</h2>'
+    + '<p class="fc-unlock-desc">' + esc(post.title || ('动态 #' + post.cid)) + ' 需要访问密码才能查看</p>';
+  if (error) html += '<div class="fc-unlock-error">' + esc(error) + '</div>';
+  html += '<form class="fc-unlock-form" method="post" action="/post/' + post.cid + '/unlock">'
+    + csrfInput()
+    + '<input type="hidden" name="cid" value="' + post.cid + '">'
+    + (back ? '<input type="hidden" name="back" value="' + esc(back) + '">' : '')
+    + '<div class="fc-unlock-row">'
+    + '<input type="password" name="password" placeholder="请输入访问密码" autocomplete="current-password" required>'
+    + '<button class="fc-unlock-submit" type="submit">解锁查看</button></div>'
+    + '<p class="fc-unlock-tip">解锁后 7 天内无需重复输入</p>'
+    + '</form></div>';
+  html += '</div></div></article>';
   return html;
 }
 
 module.exports = {
   cardHtml,
   postSearchText,
-  renderPost
+  renderPost,
+  unlockPage
 };

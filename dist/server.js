@@ -508,6 +508,7 @@ function emptyState() {
       collectApi: '',
       collectParse: '',
       counterEnabled: '0',
+      rssEnabled: '0',
       registerEnabled: '0',
       counterPosition: 'bottom-right',
       counterRefresh: 0,
@@ -1618,11 +1619,13 @@ const { PAGE_SIZE } = require('./config');
 const context = require('./context');
 const { owoReplace } = require('./emoji');
 const { buildFeed } = require('./feed');
-const { htmlSend, jsonSend, readBody, redirect, send } = require('./http');
+const { htmlSend, jsonSend, parseCookies, readBody, redirect, send } = require('./http');
 const { CDN_DEFAULTS, normalizeBase, normalizeFlavor, normalizeSource } = require('./libCdn');
 const { checkMailCode, codeMailHtml, dropMailCode, issueMailCode, mailConfigured, mailHtmlWrap, notifyCommentMail, sendMail } = require('./mail');
 const { markdownToHtml } = require('./markdown');
+const { syncUserContent } = require('./nickname');
 const { linkBlank, mediaParse } = require('./media');
+const postAccess = require('./postAccess');
 const { resolve: resolveMeting } = require('./meting');
 const { handleMetingApi } = require('./metingApi');
 const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
@@ -1642,7 +1645,7 @@ const { forgotPage, installPage, loginPage } = require('./views/admin/auth');
 const { adminAccountPage, adminCommentEditPage, adminCommentsPage, adminEditor, adminPostsPage, adminSettingsPage, adminTop, adminUserEditPage, adminUsersPage } = require('./views/admin/pages');
 const { adminShell } = require('./views/admin/shell');
 const { adminToolsPage } = require('./views/admin/tools');
-const { cardHtml, postSearchText } = require('./views/card');
+const { cardHtml, postSearchText, unlockPage } = require('./views/card');
 const { listBody, requestCtx } = require('./views/list');
 const { shell } = require('./views/shell');
 
@@ -2096,14 +2099,10 @@ async function handleRequestInner(req, res) {
           return;
         }
         if (mailTaken(mail, me.uid)) { htmlSend(res, adminAccountPage('该邮箱已被其他账号使用', '', me)); return; }
+        const oldMail = me.mail;
         me.nickname = nickname;
         me.mail = mail;
-        state.posts.forEach(function (p) {
-          if (Number(p.uid) === Number(me.uid)) { p.author = nickname; p.mail = mail; }
-        });
-        state.comments.forEach(function (c) {
-          if (Number(c.uid) === Number(me.uid)) { c.author = nickname; c.mail = mail; }
-        });
+        syncUserContent(state, me, nickname, mail, [oldMail]);
         saveState();
         redirect(res, '/admin/account?ok=1');
       });
@@ -2141,9 +2140,22 @@ async function handleRequestInner(req, res) {
           post.text = text;
           post.location = (body.get('location') || '').trim();
           post.commentsOpen = body.get('commentsOpen') === '1';
+          post.hidden = body.get('hidden') === '1';
+          const clearEnc = body.get('clearEnc') === '1';
+          const newPwd = body.get('encPassword') || '';
+          if (clearEnc || newPwd) {
+            if (!clearEnc && newPwd) {
+              const h = postAccess.hashPassword(newPwd);
+              post.encSalt = h.salt;
+              post.encHash = h.hash;
+            } else {
+              delete post.encSalt;
+              delete post.encHash;
+            }
+          }
         } else {
           const nextCid = state.posts.reduce(function (m, p) { return Math.max(m, p.cid); }, 0) + 1;
-          state.posts.push({
+          const newPost = {
             cid: nextCid,
             uid: me.uid,
             title: title,
@@ -2153,8 +2165,16 @@ async function handleRequestInner(req, res) {
             author: me.nickname || me.username,
             mail: me.mail || '',
             commentsOpen: body.get('commentsOpen') === '1',
+            hidden: body.get('hidden') === '1',
             text: text
-          });
+          };
+          const newPwd = body.get('encPassword') || '';
+          if (newPwd) {
+            const h = postAccess.hashPassword(newPwd);
+            newPost.encSalt = h.salt;
+            newPost.encHash = h.hash;
+          }
+          state.posts.push(newPost);
         }
         saveState();
         redirect(res, '/admin/posts');
@@ -2226,6 +2246,7 @@ async function handleRequestInner(req, res) {
             return;
           }
         }
+        const oldMail = target.mail;
         target.nickname = nickname;
         target.mail = mail;
         const prevRole = target.role;
@@ -2235,12 +2256,7 @@ async function handleRequestInner(req, res) {
           target.salt = pwd.salt;
           target.hash = pwd.hash;
         }
-        state.posts.forEach(function (p) {
-          if (Number(p.uid) === Number(target.uid)) { p.author = nickname; p.mail = mail; }
-        });
-        state.comments.forEach(function (c) {
-          if (Number(c.uid) === Number(target.uid)) { c.author = nickname; c.mail = mail; }
-        });
+        syncUserContent(state, target, nickname, mail, [oldMail]);
         saveState();
         if (password || (Number(target.uid) !== Number(me.uid) && prevRole !== role)) {
           session.deleteUserSessions(target.uid, Number(target.uid) === Number(me.uid) ? session.currentToken(req) : '');
@@ -2333,9 +2349,7 @@ async function handleRequestInner(req, res) {
           const adm = state.users.find(function (x) { return x.role === 'admin'; });
           if (adm && adm.nickname === oldNickname && state.site.nickname && state.site.nickname !== oldNickname) {
             adm.nickname = state.site.nickname;
-            state.posts.forEach(function (p) {
-              if (Number(p.uid) === Number(adm.uid)) p.author = adm.nickname;
-            });
+            syncUserContent(state, adm, adm.nickname);
           }
         }
         if (has('coverType')) {
@@ -2346,6 +2360,7 @@ async function handleRequestInner(req, res) {
         }
         if (has('inlineComments')) state.site.inlineComments = Math.max(1, Number(body.get('inlineComments')) || 5);
         if (has('counterEnabled')) state.site.counterEnabled = body.get('counterEnabled') === '0' ? '0' : '1';
+        if (has('rssEnabled')) state.site.rssEnabled = body.get('rssEnabled') === '1' ? '1' : '0';
         if (has('registerEnabled')) state.site.registerEnabled = body.get('registerEnabled') === '1' ? '1' : '0';
         if (has('commentReview')) state.site.commentReview = body.get('commentReview') === '1' ? '1' : '0';
         if (has('loginBg')) state.site.loginBg = String(body.get('loginBg') || '').trim();
@@ -2439,13 +2454,52 @@ async function handleRequestInner(req, res) {
     return;
   }
 
+  /* 加密动态解锁 */
+  const unlockMatch = pathname.match(/^\/post\/(\d+)\/unlock$/);
+  if (unlockMatch && req.method === 'POST') {
+    const l = rateLimit.consume(req, 'unlock');
+    if (!l.ok) { tooMany(res, l); return; }
+    readBody(req).then(function (body) {
+      const cid = Number(unlockMatch[1]);
+      const post = state.posts.find(function (p) { return p.cid === cid; });
+      if (!post || Number(body.get('cid') || 0) !== cid) { notFound(req, res); return; }
+      const back = postAccess.safeBack(body.get('back'), '/post/' + cid + '/');
+      const ajax = body.get('ajax') === '1' || String(req.headers['x-requested-with'] || '') === 'XMLHttpRequest';
+      if (!safeEqual(body.get('csrf') || '', csrf())) {
+        const msg = '页面已过期，请重试';
+        if (ajax) { jsonSend(res, 400, { ok: false, error: msg }); return; }
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 400);
+        return;
+      }
+      if (!postAccess.verifyPassword(post, body.get('password') || '')) {
+        const msg = '密码不正确，请重试';
+        if (ajax) { jsonSend(res, 403, { ok: false, error: msg }); return; }
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 403);
+        return;
+      }
+      if (ajax) { jsonSend(res, { ok: true, back: back }, { 'Set-Cookie': postAccess.unlockCookie(cid) }); return; }
+      redirect(res, back, [postAccess.unlockCookie(cid)]);
+    });
+    return;
+  }
+
   /* 详情 */
   const postMatch = pathname.match(/^\/post\/(\d+)$/);
   if (postMatch) {
     const post = state.posts.find(function (p) { return p.cid === Number(postMatch[1]); });
     if (!post) { notFound(req, res); return; }
-    recordVisit(req);
+    const me = currentUser(req);
+    /* 隐藏动态：未登录访客一律 404，不泄露存在 */
+    if (postAccess.isHidden(post) && !postAccess.canBypassHidden(me)) { notFound(req, res); return; }
+    /* 加密动态：未解锁且非作者/超管时显示解锁表单，不渲染正文 */
     const ctx = requestCtx(req);
+    if (postAccess.isEncrypted(post) && !postAccess.canBypassLock(me, post)
+      && !postAccess.isUnlocked(parseCookies(req), post.cid)) {
+      const body = unlockPage(post, '', ctx);
+      htmlSend(res, shell({ archiveTitle: '加密动态', body: body, admin: isAdmin(req) }));
+      return;
+    }
+    recordVisit(req);
     const body = '<div class="fc-detail-bar"><a class="fc-detail-back" href="/">'
       + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>返回</a>'
       + '<span class="fc-detail-title">详情</span></div>'
@@ -2475,8 +2529,8 @@ async function handleRequestInner(req, res) {
     return;
   }
 
-  /* 归档 / 首页 / 搜索 */
-  let posts = state.posts.slice();
+  /* 归档 / 首页 / 搜索：隐藏动态对未登录访客不可见 */
+  let posts = postAccess.visiblePosts(state.posts, currentUser(req));
   let archiveTitle = '';
   let isIndex = true;
   const search = u.searchParams.get('s') || '';
@@ -2486,8 +2540,12 @@ async function handleRequestInner(req, res) {
     isIndex = false;
     archiveTitle = '搜索：' + search;
     const kw = search.toLowerCase();
+    const me = currentUser(req);
+    const cookies = parseCookies(req);
     posts = posts.filter(function (p) {
-      return (p.title + ' ' + postSearchText(p)).toLowerCase().indexOf(kw) !== -1;
+      /* 未解锁的加密动态仅按标题匹配，避免正文关键词侧信道泄露 */
+      const body = postAccess.canReadBody(me, cookies, p) ? postSearchText(p) : '';
+      return (p.title + ' ' + body).toLowerCase().indexOf(kw) !== -1;
     });
     filterQuery = 's=' + encodeURIComponent(search);
   } else if (pathname.indexOf('/date/') === 0) {
@@ -2537,7 +2595,15 @@ function handleLike(req, res) {
     const cid = Number(body.get('cid') || 0);
     const cancel = body.get('cancel') === '1';
     const key = String(cid);
-    if (!cid || !state.posts.some(function (p) { return p.cid === cid; })) {
+    const target = state.posts.find(function (p) { return p.cid === cid; });
+    if (!cid || !target) {
+      jsonSend(res, { error: '动态不存在' });
+      return;
+    }
+    const me = currentUser(req);
+    if (postAccess.isHidden(target) && !postAccess.canBypassHidden(me)
+      || postAccess.isEncrypted(target) && !postAccess.canBypassLock(me, target)
+        && !postAccess.isUnlocked(parseCookies(req), cid)) {
       jsonSend(res, { error: '动态不存在' });
       return;
     }
@@ -2568,6 +2634,13 @@ function handleComment(req, res) {
     const cid = Number(body.get('cid') || 0);
     const post = state.posts.find(function (p) { return p.cid === cid; });
     if (!post) { jsonSend(res, { error: '动态不存在' }); return; }
+    const viewer = currentUser(req);
+    if (postAccess.isHidden(post) && !postAccess.canBypassHidden(viewer)
+      || postAccess.isEncrypted(post) && !postAccess.canBypassLock(viewer, post)
+        && !postAccess.isUnlocked(parseCookies(req), cid)) {
+      jsonSend(res, { error: '动态不存在' });
+      return;
+    }
     if (!post.commentsOpen) { jsonSend(res, { error: '评论已关闭' }); return; }
     if (!safeEqual(body.get('_') || '', csrf())) {
       jsonSend(res, { error: '页面已过期，请刷新后重试' });
@@ -3847,6 +3920,7 @@ const { opt } = require('./site');
 const { state } = require('./state');
 const { esc } = require('./utils');
 const { renderPost } = require('./views/card');
+const postAccess = require('./postAccess');
 
 const FEED_LIMIT = 20;
 
@@ -3936,7 +4010,11 @@ function feedXml(origin, posts) {
 }
 
 function buildFeed(req) {
-  return feedXml(safeOrigin(req), state.posts);
+  /* RSS 公开可读：隐藏与加密动态一律排除，避免私密内容经订阅源泄露 */
+  const publicPosts = (state.posts || []).filter(function (p) {
+    return !postAccess.isHidden(p) && !postAccess.isEncrypted(p);
+  });
+  return feedXml(safeOrigin(req), publicPosts);
 }
 
 module.exports = {
@@ -4302,12 +4380,14 @@ module.exports = {
 "src/views/card.js": function (module, exports, require) {
 'use strict';
 
+const { csrfInput } = require('../auth');
 const { approvedComments, commentForm, commentsHtml } = require('../comments');
 const { owoReplace } = require('../emoji');
 const { markdownToHtml } = require('../markdown');
 const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('../media');
 const renderCache = require('../renderCache');
 const { extractLinks, linkCardHtml, linkCardsHtml, linkKey } = require('../linkPreview');
+const postAccess = require('../postAccess');
 const { mailAvatar, opt, siteMailAvatar } = require('../site');
 const { state } = require('../state');
 const { esc, fmtDate } = require('../utils');
@@ -4366,9 +4446,26 @@ function postSearchText(post) {
 }
 
 function cardHtml(post, detail, ctx) {
+  /* 列表中的加密动态：已解锁（或作者/超管）正常渲染，其余只显示标题 + 提示 */
+  const unlocked = postAccess.canBypassLock(ctx && ctx.me, post)
+    || postAccess.isUnlocked(ctx && ctx.cookies, post.cid);
+  const lockedInList = !detail && postAccess.isEncrypted(post) && !unlocked;
   const rendered = renderPost(post);
-  const text = detail ? rendered.detail : rendered.list;
-  const players = detail ? '' : rendered.players;
+  const back = (ctx && ctx.path) || '/';
+  const text = lockedInList
+    ? '<p class="fc-locked-note">' + esc(post.title || ('动态 #' + post.cid)) + '</p>'
+      + '<p class="fc-locked-hint">这条动态已加密，请输入访问密码查看</p>'
+      + '<form class="fc-unlock-form fc-unlock-inline" method="post" action="/post/' + post.cid + '/unlock">'
+      + csrfInput()
+      + '<input type="hidden" name="cid" value="' + post.cid + '">'
+      + '<input type="hidden" name="back" value="' + esc(back) + '">'
+      + '<div class="fc-unlock-row">'
+      + '<input type="password" name="password" placeholder="请输入访问密码" autocomplete="current-password" required>'
+      + '<button class="fc-unlock-submit" type="submit">解锁查看</button></div>'
+      + '<p class="fc-unlock-tip">解锁后 7 天内无需重复输入</p>'
+      + '</form>'
+    : (detail ? rendered.detail : rendered.list);
+  const players = detail || lockedInList ? '' : rendered.players;
 
   const likeNum = Number(state.likes[String(post.cid)] || 0);
   const total = approvedComments(post.cid).length;
@@ -4395,14 +4492,16 @@ function cardHtml(post, detail, ctx) {
   html += '<div class="fc-card-name"><p><a href="' + esc(authorUrl) + '">' + esc(author) + '</a></p></div>';
   html += detail
     ? '<div class="fc-text fc-detail-text">' + text + '</div>'
-    : '<div class="fc-text fc-fold">' + text + '</div>';
-  if (!detail) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
+    : (lockedInList
+      ? '<div class="fc-text fc-locked-card">' + text + '</div>'
+      : '<div class="fc-text fc-fold">' + text + '</div>');
+  if (!detail && !lockedInList) html += '<a class="fc-fulltext" href="' + permalink + '" hidden>全文</a>';
   html += '</div>';
 
-  if (!detail) html += players;
+  if (!detail && !lockedInList) html += players;
 
   /* 九宫格仅用于列表卡片；详情页图片按正文原样顺排展示 */
-  if (!detail) {
+  if (!detail && !lockedInList) {
     const allImages = rendered.images;
     const shown = allImages.slice(0, 9);
     const more = allImages.length - shown.length;
@@ -4425,7 +4524,7 @@ function cardHtml(post, detail, ctx) {
   }
 
   /* 列表卡片：正文下方的长条链接卡片（网页占位异步填充，文件直接渲染） */
-  if (!detail) html += linkCardsHtml(rendered.links);
+  if (!detail && !lockedInList) html += linkCardsHtml(rendered.links);
 
   html += '<div class="fc-card-footer">';
   html += '<div class="fc-card-time"><a href="' + permalink + '"><span data-time="' + post.created + '">' + fmtDate(post.created) + '</span></a></div>';
@@ -4442,24 +4541,52 @@ function cardHtml(post, detail, ctx) {
   html += '</div></div>';
 
   const showPanel = likeNum > 0 || total > 0;
-  html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
-  html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
-    + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
-    + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
-  html += '<div class="fc-inline-list">'
-    + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
-    + '</div>';
-  html += commentForm(post, ctx, detail);
-  html += '</div>';
+  if (!lockedInList) {
+    html += '<div class="fc-panel"' + (detail ? ' id="comments"' : '') + (showPanel ? '' : ' hidden') + '>';
+    html += '<div class="fc-likes"' + (likeNum <= 0 ? ' hidden' : '') + '>'
+      + '<div class="fc-likes-icon"><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" /></svg></div>'
+      + '<ul class="fc-likes-list"><li><span class="like-count">' + likeNum + '</span>&nbsp;人点赞</li></ul></div>';
+    html += '<div class="fc-inline-list">'
+      + commentsHtml(post.cid, permalink, total, detail ? null : Math.max(1, Number(opt('inlineComments', 5)) || 5))
+      + '</div>';
+    html += commentForm(post, ctx, detail);
+    html += '</div>';
+  }
 
   html += '</div></article>';
+  return html;
+}
+
+/* 加密动态的解锁页：只显示标题与密码表单，正文不渲染 */
+function unlockPage(post, error, ctx, back) {
+  let html = '<div class="fc-detail-bar"><a class="fc-detail-back" href="/">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>返回</a>'
+    + '<span class="fc-detail-title">加密动态</span></div>';
+  html += '<article class="fc-card"><div class="fc-card-body"><div class="fc-card-head">';
+  html += '<div class="fc-card-name fc-unlock-name"><p>' + esc(post.title || ('动态 #' + post.cid)) + '</p></div>';
+  html += '<div class="fc-unlock-box"><div class="fc-unlock-icon">'
+    + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>'
+    + '</div><h2 class="fc-unlock-title">加密动态</h2>'
+    + '<p class="fc-unlock-desc">' + esc(post.title || ('动态 #' + post.cid)) + ' 需要访问密码才能查看</p>';
+  if (error) html += '<div class="fc-unlock-error">' + esc(error) + '</div>';
+  html += '<form class="fc-unlock-form" method="post" action="/post/' + post.cid + '/unlock">'
+    + csrfInput()
+    + '<input type="hidden" name="cid" value="' + post.cid + '">'
+    + (back ? '<input type="hidden" name="back" value="' + esc(back) + '">' : '')
+    + '<div class="fc-unlock-row">'
+    + '<input type="password" name="password" placeholder="请输入访问密码" autocomplete="current-password" required>'
+    + '<button class="fc-unlock-submit" type="submit">解锁查看</button></div>'
+    + '<p class="fc-unlock-tip">解锁后 7 天内无需重复输入</p>'
+    + '</form></div>';
+  html += '</div></div></article>';
   return html;
 }
 
 module.exports = {
   cardHtml,
   postSearchText,
-  renderPost
+  renderPost,
+  unlockPage
 };
 
 },
@@ -5824,6 +5951,122 @@ module.exports = {
 };
 
 },
+"src/postAccess.js": function (module, exports, require) {
+'use strict';
+
+/* 动态访问控制：隐藏（仅登录可见）与加密访问（密码 + 7 天解锁 Cookie）。
+   零依赖、随 build.js 打包，供路由与视图共用。 */
+
+const crypto = require('node:crypto');
+const { state } = require('./state');
+const { safeEqual } = require('./utils');
+
+const UNLOCK_PREFIX = 'fc_unlock_';
+const UNLOCK_DAYS = 7;
+const UNLOCK_TTL = UNLOCK_DAYS * 24 * 60 * 60;
+
+function secret() {
+  return String(state.secret || '');
+}
+
+/* 密码既不明文存储也不进 Cookie：库里存 scrypt 哈希，Cookie 存带签名的 cid+过期时间 */
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password || ''), salt, 64).toString('hex');
+  return { salt: salt, hash: hash };
+}
+
+function verifyPassword(post, password) {
+  if (!post || !post.encSalt || !post.encHash) return false;
+  const hash = crypto.scryptSync(String(password || ''), String(post.encSalt), 64).toString('hex');
+  return safeEqual(hash, String(post.encHash));
+}
+
+function isHidden(post) {
+  return !!(post && post.hidden);
+}
+
+function isEncrypted(post) {
+  return !!(post && post.encSalt && post.encHash);
+}
+
+/* 登录用户（任意账号）可绕过隐藏；加密仍需密码，只有可管理该动态者（作者/超管）直通 */
+function canBypassHidden(user) {
+  return !!user;
+}
+
+function canBypassLock(user, post) {
+  if (!user || !post) return false;
+  return !!(user.role === 'admin' || Number(post.uid) === Number(user.uid));
+}
+
+function sign(cid, expires) {
+  return crypto.createHmac('sha256', secret())
+    .update(String(cid) + '|' + String(expires))
+    .digest('hex');
+}
+
+function unlockToken(cid) {
+  const expires = Math.floor(Date.now() / 1000) + UNLOCK_TTL;
+  return String(expires) + '.' + sign(cid, expires);
+}
+
+function unlockCookie(cid) {
+  const name = UNLOCK_PREFIX + Number(cid);
+  return name + '=' + encodeURIComponent(unlockToken(cid))
+    + '; Path=/; Max-Age=' + UNLOCK_TTL + '; HttpOnly; SameSite=Lax';
+}
+
+function isUnlocked(cookies, cid) {
+  const raw = cookies && cookies[UNLOCK_PREFIX + Number(cid)];
+  if (!raw) return false;
+  const parts = String(raw).split('.');
+  if (parts.length !== 2) return false;
+  const expires = Number(parts[0]);
+  if (!expires || Date.now() / 1000 > expires) return false;
+  return safeEqual(parts[1], sign(cid, expires));
+}
+
+/* 某个访客能否读取动态正文（隐藏对登录放行；加密需解锁或作者/超管） */
+function canReadBody(user, cookies, post) {
+  if (!post) return false;
+  if (isHidden(post) && !canBypassHidden(user)) return false;
+  if (isEncrypted(post) && !canBypassLock(user, post) && !isUnlocked(cookies, post.cid)) return false;
+  return true;
+}
+
+/* 列表层：过滤掉对当前访客不可见的动态 */
+function visiblePosts(posts, user) {
+  return (posts || []).filter(function (p) { return canBypassHidden(user) || !isHidden(p); });
+}
+
+/* 解锁后的回跳地址：仅允许站内相对路径，防止开放跳转 */
+function safeBack(value, fallback) {
+  const v = String(value || '');
+  if (v.charAt(0) !== '/' || v.charAt(1) === '/' || v.charAt(1) === '\\') return fallback;
+  if (/[\r\n\\\u0000-\u001f]/.test(v) || v.indexOf('://') !== -1) return fallback;
+  return v;
+}
+
+module.exports = {
+  UNLOCK_PREFIX,
+  UNLOCK_DAYS,
+  UNLOCK_TTL,
+  hashPassword,
+  verifyPassword,
+  isHidden,
+  isEncrypted,
+  canBypassHidden,
+  canBypassLock,
+  canReadBody,
+  unlockToken,
+  unlockCookie,
+  isUnlocked,
+  visiblePosts,
+  safeBack
+};
+
+},
 "src/libCdn.js": function (module, exports, require) {
 'use strict';
 
@@ -6251,6 +6494,53 @@ module.exports = {
   codeMailHtml,
   commentMailHtml,
   notifyCommentMail
+};
+
+},
+"src/nickname.js": function (module, exports, require) {
+'use strict';
+
+/* 用户改昵称/邮箱时同步其动态与评论的作者快照。
+   历史安装生成的评论可能没有 uid 字段，此时按邮箱匹配并补写 uid。 */
+
+function sameMail(a, b) {
+  const x = String(a || '').trim().toLowerCase();
+  const y = String(b || '').trim().toLowerCase();
+  return !!x && x === y;
+}
+
+function ownsLegacyComment(comment, user, extraMails) {
+  if (!comment || !user) return false;
+  /* 仅对确实缺失 uid 的历史评论兜底；uid=0 的游客评论不参与 */
+  if (comment.uid !== undefined && comment.uid !== null && comment.uid !== '') return false;
+  const mails = [user.mail].concat(extraMails || []).filter(Boolean);
+  return mails.some(function (m) { return sameMail(comment.mail, m); });
+}
+
+function syncUserContent(state, user, nickname, mail, extraMails) {
+  if (!user || !state) return;
+  const uid = Number(user.uid);
+  (state.posts || []).forEach(function (p) {
+    if (Number(p.uid) === uid) {
+      p.author = nickname;
+      if (mail !== undefined) p.mail = mail;
+    }
+  });
+  (state.comments || []).forEach(function (c) {
+    const byUid = c.uid !== undefined && c.uid !== null && c.uid !== '' && Number(c.uid) === uid;
+    const legacy = !byUid && ownsLegacyComment(c, user, extraMails);
+    if (byUid || legacy) {
+      c.author = nickname;
+      if (mail !== undefined) c.mail = mail;
+      if (legacy) c.uid = uid;
+    }
+  });
+}
+
+module.exports = {
+  sameMail,
+  ownsLegacyComment,
+  syncUserContent
 };
 
 },
@@ -6757,6 +7047,7 @@ const LIMITS = {
   reset: { max: 10, windowMs: 60 * 60 * 1000 },
   captcha: { max: 60, windowMs: 60 * 1000 },
   comment: { max: 10, windowMs: 60 * 1000 },
+  unlock: { max: 8, windowMs: 5 * 60 * 1000 },
   like: { max: 60, windowMs: 60 * 1000 },
   linkPreview: { max: 40, windowMs: 60 * 1000 },
   install: { max: 10, windowMs: 60 * 60 * 1000 }
@@ -7031,7 +7322,7 @@ function handleInstall(req, res) {
     state.site.nickname = nickname;
     state.site.mail = mail;
     state.site.avatar = '';
-    state.site.signature = (body.get('signature') || '').trim();
+    state.site.signature = (body.get('signature') || '').trim() || '这家伙很懒，什么都没有留下。';
     state.site.description = state.site.signature;
     const adminUser = {
       uid: 1,
@@ -7065,6 +7356,7 @@ function handleInstall(req, res) {
     state.comments = [{
       coid: 1,
       cid: 1,
+      uid: adminUser.uid,
       author: nickname,
       mail: mail,
       url: '',
@@ -7582,8 +7874,11 @@ module.exports = {
 "src/views/admin/pages.js": function (module, exports, require) {
 'use strict';
 
+const os = require('node:os');
+const path = require('node:path');
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
+const { BUILD, PORT } = require('../../config');
 const { CDN_DEFAULTS, normalizeFlavor, normalizeSource } = require('../../libCdn');
 const { opt, siteLogo } = require('../../site');
 const { state } = require('../../state');
@@ -7811,7 +8106,9 @@ function adminPostsPage(user) {
   });
   let rows = '';
   posts.forEach(function (p) {
-    rows += '<tr><td><a href="/post/' + p.cid + '/" target="_blank">' + esc(p.title) + '</a>'
+    const flags = (p.hidden ? '<span class="post-flag flag-hidden">隐藏</span>' : '')
+      + (p.encSalt && p.encHash ? '<span class="post-flag flag-lock">加密</span>' : '');
+    rows += '<tr><td><a href="/post/' + p.cid + '/" target="_blank">' + esc(p.title) + '</a>' + flags
       + '<div class="muted">' + fmtDate(p.created) + '</div></td>'
       + (superAdmin ? '<td class="muted">' + esc(p.author || '') + '</td>' : '')
       + '<td class="muted">' + (commentCounts[p.cid] || 0) + ' 条评论 · ' + Number(state.likes[String(p.cid)] || 0) + ' 赞</td>'
@@ -7831,8 +8128,8 @@ function adminPostsPage(user) {
   return adminShell('动态列表', html);
 }
 
-/* 当前数据存储方案：仅展示非敏感信息（不输出密码与 Token） */
-function storageInfoCard() {
+/* 当前运行环境与持久化方案：仅展示非敏感信息（不输出密码与 Token） */
+function runtimeInfoCard() {
   const cfg = getStorage() || { type: 'sqlite' };
   const names = { sqlite: '本地 SQLite', mysql: 'MySQL / MariaDB', postgres: 'PostgreSQL', supabase: 'Supabase' };
   const env = storageFromEnv();
@@ -7841,24 +8138,60 @@ function storageInfoCard() {
   };
   let origin = '默认';
   if (cfg.type !== 'sqlite') origin = (env && norm(env) === norm(cfg)) ? '环境变量' : '站点设置';
+  const pad = function (n) { return String(n).padStart(2, '0'); };
+  const fmtMem = function (bytes) {
+    return bytes >= 1073741824
+      ? (bytes / 1073741824).toFixed(1) + ' GB'
+      : Math.max(1, Math.round(bytes / 1048576)) + ' MB';
+  };
+  const fmtUptime = function (sec) {
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+    return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分钟';
+  };
+  const sysNames = { win32: 'Windows', linux: 'Linux', darwin: 'macOS', freebsd: 'FreeBSD' };
+  const cpus = os.cpus();
+  const now = new Date();
+  const tz = -now.getTimezoneOffset() / 60;
+  const tzStr = 'UTC' + (tz >= 0 ? '+' : '-') + pad(Math.abs(tz));
+  const timeStr = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
+    + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()) + ' ' + tzStr;
+
   const rows = [];
-  rows.push(['存储类型', names[cfg.type] || cfg.type]);
-  rows.push(['配置来源', origin]);
+  rows.push(['应用版本', BUILD]);
+  rows.push(['运行模式', path.basename(__dirname) === 'dist' ? '打包单文件（dist）' : '源码模式']);
+  rows.push(['Node.js', process.version]);
+  rows.push(['操作系统', (sysNames[process.platform] || process.platform) + ' ' + process.arch]);
+  rows.push(['CPU', (cpus && cpus.length ? cpus.length + ' 核' : '未知')
+    + (cpus && cpus[0] && cpus[0].model ? '（' + cpus[0].model.trim() + '）' : '')]);
+  rows.push(['系统内存', '总计 ' + fmtMem(os.totalmem()) + ' / 可用 ' + fmtMem(os.freemem())]);
+  rows.push(['服务端口', String(PORT)]);
+  rows.push(['进程 PID', String(process.pid)]);
+  rows.push(['运行时长', fmtUptime(process.uptime())]);
+  rows.push(['服务器时间', timeStr]);
+
+  const storageRows = [];
+  storageRows.push(['存储类型', names[cfg.type] || cfg.type]);
+  storageRows.push(['配置来源', origin]);
   if (cfg.type === 'sqlite') {
-    rows.push(['位置', 'data/data.db（服务器本地文件）']);
+    storageRows.push(['位置', 'data/data.db（服务器本地文件）']);
   } else if (cfg.type === 'supabase') {
     let host = String(cfg.url || '');
     try { host = new URL(cfg.url).host; } catch (e) { /* ignore */ }
-    if (host) rows.push(['主机', host]);
-    rows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
+    if (host) storageRows.push(['主机', host]);
+    storageRows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
   } else {
-    rows.push(['主机', (cfg.host || '') + ':' + (cfg.port || (cfg.type === 'mysql' ? 3306 : 5432))]);
-    rows.push(['数据库', cfg.database || '']);
-    rows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
+    storageRows.push(['主机', (cfg.host || '') + ':' + (cfg.port || (cfg.type === 'mysql' ? 3306 : 5432))]);
+    storageRows.push(['数据库', cfg.database || '']);
+    storageRows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
   }
-  rows.push(['状态', getStorageNote() || (getStorageReady() ? '正常' : '初始化中')]);
-  let html = '<div class="card"><h2>数据存储</h2><p class="muted" style="margin:0 0 10px">当前使用的持久化方案，密码与 Token 不在此显示。</p>';
+  storageRows.push(['状态', getStorageNote() || (getStorageReady() ? '正常' : '初始化中')]);
+
+  let html = '<div class="card"><h2>运行环境信息</h2><p class="muted" style="margin:0 0 10px">当前服务运行环境与持久化方案，密码与 Token 不在此显示。</p>';
   rows.forEach(function (r) {
+    html += '<p style="margin:6px 0"><span class="muted">' + esc(r[0]) + '：</span>' + esc(r[1]) + '</p>';
+  });
+  html += '<h3 style="margin:18px 0 8px">数据存储</h3>';
+  storageRows.forEach(function (r) {
     html += '<p style="margin:6px 0"><span class="muted">' + esc(r[0]) + '：</span>' + esc(r[1]) + '</p>';
   });
   return html + '</div>';
@@ -7908,7 +8241,6 @@ function adminSettingsPage(error, ok, user) {
     + '<label>评论审核<select name="commentReview"><option value="1"' + (opt('commentReview', '1') === '1' ? ' selected' : '') + '>开启（游客评论需审核）</option><option value="0"' + (opt('commentReview', '1') === '0' ? ' selected' : '') + '>关闭（直接显示）</option></select></label>'
     + '<label>开放注册<select name="registerEnabled"><option value="1"' + (opt('registerEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('registerEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label></div>'
     + '<label>背景音乐（每行：地址|歌名）<textarea name="bgm">' + esc(opt('bgm', '')) + '</textarea></label>'
-    + '<label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
     + '<label>友情链接（每行：名称|地址|头像）<textarea name="friends">' + esc(opt('friends', '')) + '</textarea></label>'
     + '<div class="row"><label>访问统计<select name="counterEnabled"><option value="1"' + (opt('counterEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('counterEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label>'
     + '<label>统计位置<select name="counterPosition">'
@@ -7916,6 +8248,8 @@ function adminSettingsPage(error, ok, user) {
       return '<option value="' + v + '"' + (opt('counterPosition', 'bottom-right') === v ? ' selected' : '') + '>' + v + '</option>';
     }).join('') + '</select></label>'
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
+    + '<div class="row"><label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
+    + '<label>RSS 订阅入口<select name="rssEnabled">' + onOff('rssEnabled', '0') + '</select></label></div>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
 
   const libSource = normalizeSource(opt('libSource', 'jsdelivr'));
@@ -7982,7 +8316,7 @@ function adminSettingsPage(error, ok, user) {
     + csrfInput()
     + '<div class="row"><label>收件邮箱<input type="email" name="to" placeholder="接收测试邮件的邮箱" required></label></div>'
     + '<button class="btn gray" type="submit">发送测试邮件</button></form></div>';
-  html += storageInfoCard();
+  html += runtimeInfoCard();
   return adminShell('站点设置', html);
 }
 
@@ -8014,7 +8348,7 @@ function adminEditor(post, error, user) {
   const isNew = !post;
   const p = post || {
     cid: '', title: '', slug: '', location: '',
-    text: '', commentsOpen: true
+    text: '', commentsOpen: true, hidden: false, encPassword: ''
   };
   let html = adminTop(user);
   if (error) html += '<div class="msg err">' + esc(error) + '</div>';
@@ -8070,6 +8404,10 @@ function adminEditor(post, error, user) {
       + '<button type="button" class="btn" id="fcCollectBtn" style="padding:8px 16px">搜索</button></div>'
       + '<div id="fcCollectResults" style="margin-top:10px;font-size:13px"></div></div>' : '')
     + '<label><span><input type="checkbox" name="commentsOpen" value="1"' + (p.commentsOpen ? ' checked' : '') + '> 允许评论</span></label>'
+    + '<label><span><input type="checkbox" name="hidden" value="1"' + (p.hidden ? ' checked' : '') + '> 隐藏动态（仅登录用户可见，公开访问返回 404）</span></label>'
+    + '<label>加密访问密码<input type="password" name="encPassword" value="" autocomplete="new-password" placeholder="'
+      + (isNew ? '设置密码后访客需输入密码查看' : '留空表示不修改；勾选下方可清除') + '"></label>'
+    + (isNew ? '' : '<label><span><input type="checkbox" name="clearEnc" value="1"> 清除已设置的密码</span></label>')
     + '<button class="btn" type="submit">保存</button> <a class="btn gray" href="/admin/posts">返回</a>'
     + '</form></div>'
     + '<script>(function(){var ta=document.getElementById("fcMdText"),bar=document.querySelector(".md-bar"),menu=document.getElementById("fcMdHeadingMenu"),emoji=document.getElementById("fcMdEmojiMenu");if(!ta||!bar)return;'
@@ -8120,7 +8458,7 @@ module.exports = {
   adminUsersPage,
   adminUserEditPage,
   adminPostsPage,
-  storageInfoCard,
+  runtimeInfoCard,
   adminSettingsPage,
   adminAccountPage,
   adminEditor
@@ -8246,7 +8584,9 @@ function requestCtx(req) {
     mail: c.__typecho_remember_mail || '',
     url: c.__typecho_remember_url || '',
     isAdmin: !!me,
-    me: me
+    me: me,
+    cookies: c,
+    path: req.url || '/'
   };
 }
 
@@ -8290,6 +8630,11 @@ const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, s
 const { counterStats } = require('../stats');
 const { esc, md5 } = require('../utils');
 
+/* 双耳音符图标：未加载时的播放按钮与「换一首」共用同一式样 */
+function musicNoteSvg(cls) {
+  return '<svg' + (cls ? ' class="' + cls + '"' : '') + ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>';
+}
+
 function coverHtml(isAdmin) {
   const cover = opt('cover', '/assets/img/cover.jpg');
   const type = opt('coverType', 'auto');
@@ -8300,17 +8645,21 @@ function coverHtml(isAdmin) {
   const songs = bgmSongs();
   if (songs.length) {
     html += '<div class="fc-music" id="fc-music" data-songs="' + esc(JSON.stringify(songs)) + '">'
+      + '<div class="fc-music-info" id="fc-music-info" hidden><span class="fc-music-eq"><i></i><i></i><i></i><i></i></span><span class="fc-music-name" id="fc-music-name"></span></div>'
       + '<button class="topbar-icon" id="fc-music-toggle" type="button" aria-label="播放/暂停">'
+      + musicNoteSvg('icon-note')
       + '<svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M7 4.5v15l13-7.5z" /></svg>'
       + '<svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="4" width="4.5" height="16" rx="1" /><rect x="13.5" y="4" width="4.5" height="16" rx="1" /></svg>'
       + '</button>'
-      + '<div class="fc-music-info" id="fc-music-info" hidden><span class="fc-music-eq"><i></i><i></i><i></i><i></i></span><span class="fc-music-name" id="fc-music-name"></span></div>'
-      + '<button class="topbar-icon" id="fc-music-next" type="button" aria-label="换一首"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg></button>'
+      + '<button class="topbar-icon" id="fc-music-next" type="button" aria-label="换一首">' + musicNoteSvg() + '</button>'
       + '<audio id="fc-bgm" preload="none"></audio></div>';
   }
   html += '</div><div class="fc-topbar-right">';
   if (friendList().length) {
     html += '<button class="topbar-icon" id="fc-flink-open" type="button" aria-label="友情链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg></button>';
+  }
+  if (opt('rssEnabled', '0') === '1') {
+    html += '<a class="topbar-icon" href="/feed.xml" title="RSS 订阅" aria-label="RSS 订阅"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none"/></svg></a>';
   }
   html += '</div></div>';
 
@@ -8334,7 +8683,7 @@ function coverHtml(isAdmin) {
     + '<h4>' + esc(nick) + '</h4>'
     + '<a href="/admin"><img src="' + esc(topAvatar) + '" alt="' + esc(nick) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
     + '</div>';
-  const signature = opt('signature', '') || '这家伙很懒，什么都没有留下。';
+  const signature = opt('signature', '');
   if (signature) html += '<div class="fc-signature"><p>' + esc(signature) + '</p></div>';
   html += '</div>';
   return html;
@@ -8385,6 +8734,7 @@ function shell(opts) {
     + '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">\n'
     + '<title>' + esc(title) + '</title>\n'
     + '<link rel="icon" href="' + esc(siteLogo()) + '">\n'
+    + '<link rel="alternate" type="application/rss+xml" title="' + esc(opt('title', 'FriendCircle')) + ' - RSS 订阅" href="/feed.xml">\n'
     + '<link rel="stylesheet" href="' + esc(libUrl('aplayerCss')) + '">\n'
     + '<script>(function(){var mode=' + JSON.stringify(opt('darkMode', 'auto')) + ';try{var saved=localStorage.getItem("fc-theme-mode");var dark;if(mode==="dark"){dark=true;}else if(mode==="light"){dark=false;}else{dark=saved?saved==="dark":(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}if(dark)document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();</script>\n'
     + '<link rel="stylesheet" href="/style.min.css?v=' + STYLE_VER + '">\n'
@@ -8439,6 +8789,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
     + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
     + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
+    + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}if(typeof window.loadMeting==="function")window.loadMeting();if(typeof window.initVideoCollectors==="function")window.initVideoCollectors();if(Array.isArray(window.fcPjaxReloadLines))window.fcPjaxReloadLines.forEach(function(s){try{new Function(s)();}catch(err){}});}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
     + '</body>\n</html>';
 }
 
@@ -8451,7 +8802,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/views/card.js":{"../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./media":"src/media.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

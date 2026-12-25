@@ -7,6 +7,11 @@ const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, s
 const { counterStats } = require('../stats');
 const { esc, md5 } = require('../utils');
 
+/* 双耳音符图标：未加载时的播放按钮与「换一首」共用同一式样 */
+function musicNoteSvg(cls) {
+  return '<svg' + (cls ? ' class="' + cls + '"' : '') + ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>';
+}
+
 function coverHtml(isAdmin) {
   const cover = opt('cover', '/assets/img/cover.jpg');
   const type = opt('coverType', 'auto');
@@ -17,17 +22,21 @@ function coverHtml(isAdmin) {
   const songs = bgmSongs();
   if (songs.length) {
     html += '<div class="fc-music" id="fc-music" data-songs="' + esc(JSON.stringify(songs)) + '">'
+      + '<div class="fc-music-info" id="fc-music-info" hidden><span class="fc-music-eq"><i></i><i></i><i></i><i></i></span><span class="fc-music-name" id="fc-music-name"></span></div>'
       + '<button class="topbar-icon" id="fc-music-toggle" type="button" aria-label="播放/暂停">'
+      + musicNoteSvg('icon-note')
       + '<svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M7 4.5v15l13-7.5z" /></svg>'
       + '<svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="4" width="4.5" height="16" rx="1" /><rect x="13.5" y="4" width="4.5" height="16" rx="1" /></svg>'
       + '</button>'
-      + '<div class="fc-music-info" id="fc-music-info" hidden><span class="fc-music-eq"><i></i><i></i><i></i><i></i></span><span class="fc-music-name" id="fc-music-name"></span></div>'
-      + '<button class="topbar-icon" id="fc-music-next" type="button" aria-label="换一首"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg></button>'
+      + '<button class="topbar-icon" id="fc-music-next" type="button" aria-label="换一首">' + musicNoteSvg() + '</button>'
       + '<audio id="fc-bgm" preload="none"></audio></div>';
   }
   html += '</div><div class="fc-topbar-right">';
   if (friendList().length) {
     html += '<button class="topbar-icon" id="fc-flink-open" type="button" aria-label="友情链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg></button>';
+  }
+  if (opt('rssEnabled', '0') === '1') {
+    html += '<a class="topbar-icon" href="/feed.xml" title="RSS 订阅" aria-label="RSS 订阅"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none"/></svg></a>';
   }
   html += '</div></div>';
 
@@ -51,7 +60,7 @@ function coverHtml(isAdmin) {
     + '<h4>' + esc(nick) + '</h4>'
     + '<a href="/admin"><img src="' + esc(topAvatar) + '" alt="' + esc(nick) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
     + '</div>';
-  const signature = opt('signature', '') || '这家伙很懒，什么都没有留下。';
+  const signature = opt('signature', '');
   if (signature) html += '<div class="fc-signature"><p>' + esc(signature) + '</p></div>';
   html += '</div>';
   return html;
@@ -102,6 +111,7 @@ function shell(opts) {
     + '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">\n'
     + '<title>' + esc(title) + '</title>\n'
     + '<link rel="icon" href="' + esc(siteLogo()) + '">\n'
+    + '<link rel="alternate" type="application/rss+xml" title="' + esc(opt('title', 'FriendCircle')) + ' - RSS 订阅" href="/feed.xml">\n'
     + '<link rel="stylesheet" href="' + esc(libUrl('aplayerCss')) + '">\n'
     + '<script>(function(){var mode=' + JSON.stringify(opt('darkMode', 'auto')) + ';try{var saved=localStorage.getItem("fc-theme-mode");var dark;if(mode==="dark"){dark=true;}else if(mode==="light"){dark=false;}else{dark=saved?saved==="dark":(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}if(dark)document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();</script>\n'
     + '<link rel="stylesheet" href="/style.min.css?v=' + STYLE_VER + '">\n'
@@ -156,6 +166,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
     + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
     + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
+    + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}if(typeof window.loadMeting==="function")window.loadMeting();if(typeof window.initVideoCollectors==="function")window.initVideoCollectors();if(Array.isArray(window.fcPjaxReloadLines))window.fcPjaxReloadLines.forEach(function(s){try{new Function(s)();}catch(err){}});}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
     + '</body>\n</html>';
 }
 

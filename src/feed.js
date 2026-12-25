@@ -6,6 +6,7 @@ const { opt } = require('./site');
 const { state } = require('./state');
 const { esc } = require('./utils');
 const { renderPost } = require('./views/card');
+const postAccess = require('./postAccess');
 
 const FEED_LIMIT = 20;
 
@@ -95,7 +96,11 @@ function feedXml(origin, posts) {
 }
 
 function buildFeed(req) {
-  return feedXml(safeOrigin(req), state.posts);
+  /* RSS 公开可读：隐藏与加密动态一律排除，避免私密内容经订阅源泄露 */
+  const publicPosts = (state.posts || []).filter(function (p) {
+    return !postAccess.isHidden(p) && !postAccess.isEncrypted(p);
+  });
+  return feedXml(safeOrigin(req), publicPosts);
 }
 
 module.exports = {

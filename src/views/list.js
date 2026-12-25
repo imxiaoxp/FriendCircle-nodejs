@@ -13,7 +13,9 @@ function requestCtx(req) {
     mail: c.__typecho_remember_mail || '',
     url: c.__typecho_remember_url || '',
     isAdmin: !!me,
-    me: me
+    me: me,
+    cookies: c,
+    path: req.url || '/'
   };
 }
 

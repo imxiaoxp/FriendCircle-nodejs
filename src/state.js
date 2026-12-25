@@ -45,6 +45,7 @@ function emptyState() {
       collectApi: '',
       collectParse: '',
       counterEnabled: '0',
+      rssEnabled: '0',
       registerEnabled: '0',
       counterPosition: 'bottom-right',
       counterRefresh: 0,

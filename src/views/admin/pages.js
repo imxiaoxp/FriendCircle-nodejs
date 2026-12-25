@@ -1,7 +1,10 @@
 'use strict';
 
+const os = require('node:os');
+const path = require('node:path');
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
+const { BUILD, PORT } = require('../../config');
 const { CDN_DEFAULTS, normalizeFlavor, normalizeSource } = require('../../libCdn');
 const { opt, siteLogo } = require('../../site');
 const { state } = require('../../state');
@@ -229,7 +232,9 @@ function adminPostsPage(user) {
   });
   let rows = '';
   posts.forEach(function (p) {
-    rows += '<tr><td><a href="/post/' + p.cid + '/" target="_blank">' + esc(p.title) + '</a>'
+    const flags = (p.hidden ? '<span class="post-flag flag-hidden">隐藏</span>' : '')
+      + (p.encSalt && p.encHash ? '<span class="post-flag flag-lock">加密</span>' : '');
+    rows += '<tr><td><a href="/post/' + p.cid + '/" target="_blank">' + esc(p.title) + '</a>' + flags
       + '<div class="muted">' + fmtDate(p.created) + '</div></td>'
       + (superAdmin ? '<td class="muted">' + esc(p.author || '') + '</td>' : '')
       + '<td class="muted">' + (commentCounts[p.cid] || 0) + ' 条评论 · ' + Number(state.likes[String(p.cid)] || 0) + ' 赞</td>'
@@ -249,8 +254,8 @@ function adminPostsPage(user) {
   return adminShell('动态列表', html);
 }
 
-/* 当前数据存储方案：仅展示非敏感信息（不输出密码与 Token） */
-function storageInfoCard() {
+/* 当前运行环境与持久化方案：仅展示非敏感信息（不输出密码与 Token） */
+function runtimeInfoCard() {
   const cfg = getStorage() || { type: 'sqlite' };
   const names = { sqlite: '本地 SQLite', mysql: 'MySQL / MariaDB', postgres: 'PostgreSQL', supabase: 'Supabase' };
   const env = storageFromEnv();
@@ -259,24 +264,60 @@ function storageInfoCard() {
   };
   let origin = '默认';
   if (cfg.type !== 'sqlite') origin = (env && norm(env) === norm(cfg)) ? '环境变量' : '站点设置';
+  const pad = function (n) { return String(n).padStart(2, '0'); };
+  const fmtMem = function (bytes) {
+    return bytes >= 1073741824
+      ? (bytes / 1073741824).toFixed(1) + ' GB'
+      : Math.max(1, Math.round(bytes / 1048576)) + ' MB';
+  };
+  const fmtUptime = function (sec) {
+    const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+    return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分钟';
+  };
+  const sysNames = { win32: 'Windows', linux: 'Linux', darwin: 'macOS', freebsd: 'FreeBSD' };
+  const cpus = os.cpus();
+  const now = new Date();
+  const tz = -now.getTimezoneOffset() / 60;
+  const tzStr = 'UTC' + (tz >= 0 ? '+' : '-') + pad(Math.abs(tz));
+  const timeStr = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
+    + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()) + ' ' + tzStr;
+
   const rows = [];
-  rows.push(['存储类型', names[cfg.type] || cfg.type]);
-  rows.push(['配置来源', origin]);
+  rows.push(['应用版本', BUILD]);
+  rows.push(['运行模式', path.basename(__dirname) === 'dist' ? '打包单文件（dist）' : '源码模式']);
+  rows.push(['Node.js', process.version]);
+  rows.push(['操作系统', (sysNames[process.platform] || process.platform) + ' ' + process.arch]);
+  rows.push(['CPU', (cpus && cpus.length ? cpus.length + ' 核' : '未知')
+    + (cpus && cpus[0] && cpus[0].model ? '（' + cpus[0].model.trim() + '）' : '')]);
+  rows.push(['系统内存', '总计 ' + fmtMem(os.totalmem()) + ' / 可用 ' + fmtMem(os.freemem())]);
+  rows.push(['服务端口', String(PORT)]);
+  rows.push(['进程 PID', String(process.pid)]);
+  rows.push(['运行时长', fmtUptime(process.uptime())]);
+  rows.push(['服务器时间', timeStr]);
+
+  const storageRows = [];
+  storageRows.push(['存储类型', names[cfg.type] || cfg.type]);
+  storageRows.push(['配置来源', origin]);
   if (cfg.type === 'sqlite') {
-    rows.push(['位置', 'data/data.db（服务器本地文件）']);
+    storageRows.push(['位置', 'data/data.db（服务器本地文件）']);
   } else if (cfg.type === 'supabase') {
     let host = String(cfg.url || '');
     try { host = new URL(cfg.url).host; } catch (e) { /* ignore */ }
-    if (host) rows.push(['主机', host]);
-    rows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
+    if (host) storageRows.push(['主机', host]);
+    storageRows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
   } else {
-    rows.push(['主机', (cfg.host || '') + ':' + (cfg.port || (cfg.type === 'mysql' ? 3306 : 5432))]);
-    rows.push(['数据库', cfg.database || '']);
-    rows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
+    storageRows.push(['主机', (cfg.host || '') + ':' + (cfg.port || (cfg.type === 'mysql' ? 3306 : 5432))]);
+    storageRows.push(['数据库', cfg.database || '']);
+    storageRows.push(['数据表', 'fc_meta / fc_settings / fc_users / fc_posts / fc_comments / fc_pages / fc_likes / fc_visits']);
   }
-  rows.push(['状态', getStorageNote() || (getStorageReady() ? '正常' : '初始化中')]);
-  let html = '<div class="card"><h2>数据存储</h2><p class="muted" style="margin:0 0 10px">当前使用的持久化方案，密码与 Token 不在此显示。</p>';
+  storageRows.push(['状态', getStorageNote() || (getStorageReady() ? '正常' : '初始化中')]);
+
+  let html = '<div class="card"><h2>运行环境信息</h2><p class="muted" style="margin:0 0 10px">当前服务运行环境与持久化方案，密码与 Token 不在此显示。</p>';
   rows.forEach(function (r) {
+    html += '<p style="margin:6px 0"><span class="muted">' + esc(r[0]) + '：</span>' + esc(r[1]) + '</p>';
+  });
+  html += '<h3 style="margin:18px 0 8px">数据存储</h3>';
+  storageRows.forEach(function (r) {
     html += '<p style="margin:6px 0"><span class="muted">' + esc(r[0]) + '：</span>' + esc(r[1]) + '</p>';
   });
   return html + '</div>';
@@ -326,7 +367,6 @@ function adminSettingsPage(error, ok, user) {
     + '<label>评论审核<select name="commentReview"><option value="1"' + (opt('commentReview', '1') === '1' ? ' selected' : '') + '>开启（游客评论需审核）</option><option value="0"' + (opt('commentReview', '1') === '0' ? ' selected' : '') + '>关闭（直接显示）</option></select></label>'
     + '<label>开放注册<select name="registerEnabled"><option value="1"' + (opt('registerEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('registerEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label></div>'
     + '<label>背景音乐（每行：地址|歌名）<textarea name="bgm">' + esc(opt('bgm', '')) + '</textarea></label>'
-    + '<label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
     + '<label>友情链接（每行：名称|地址|头像）<textarea name="friends">' + esc(opt('friends', '')) + '</textarea></label>'
     + '<div class="row"><label>访问统计<select name="counterEnabled"><option value="1"' + (opt('counterEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('counterEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label>'
     + '<label>统计位置<select name="counterPosition">'
@@ -334,6 +374,8 @@ function adminSettingsPage(error, ok, user) {
       return '<option value="' + v + '"' + (opt('counterPosition', 'bottom-right') === v ? ' selected' : '') + '>' + v + '</option>';
     }).join('') + '</select></label>'
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
+    + '<div class="row"><label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
+    + '<label>RSS 订阅入口<select name="rssEnabled">' + onOff('rssEnabled', '0') + '</select></label></div>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
 
   const libSource = normalizeSource(opt('libSource', 'jsdelivr'));
@@ -400,7 +442,7 @@ function adminSettingsPage(error, ok, user) {
     + csrfInput()
     + '<div class="row"><label>收件邮箱<input type="email" name="to" placeholder="接收测试邮件的邮箱" required></label></div>'
     + '<button class="btn gray" type="submit">发送测试邮件</button></form></div>';
-  html += storageInfoCard();
+  html += runtimeInfoCard();
   return adminShell('站点设置', html);
 }
 
@@ -432,7 +474,7 @@ function adminEditor(post, error, user) {
   const isNew = !post;
   const p = post || {
     cid: '', title: '', slug: '', location: '',
-    text: '', commentsOpen: true
+    text: '', commentsOpen: true, hidden: false, encPassword: ''
   };
   let html = adminTop(user);
   if (error) html += '<div class="msg err">' + esc(error) + '</div>';
@@ -488,6 +530,10 @@ function adminEditor(post, error, user) {
       + '<button type="button" class="btn" id="fcCollectBtn" style="padding:8px 16px">搜索</button></div>'
       + '<div id="fcCollectResults" style="margin-top:10px;font-size:13px"></div></div>' : '')
     + '<label><span><input type="checkbox" name="commentsOpen" value="1"' + (p.commentsOpen ? ' checked' : '') + '> 允许评论</span></label>'
+    + '<label><span><input type="checkbox" name="hidden" value="1"' + (p.hidden ? ' checked' : '') + '> 隐藏动态（仅登录用户可见，公开访问返回 404）</span></label>'
+    + '<label>加密访问密码<input type="password" name="encPassword" value="" autocomplete="new-password" placeholder="'
+      + (isNew ? '设置密码后访客需输入密码查看' : '留空表示不修改；勾选下方可清除') + '"></label>'
+    + (isNew ? '' : '<label><span><input type="checkbox" name="clearEnc" value="1"> 清除已设置的密码</span></label>')
     + '<button class="btn" type="submit">保存</button> <a class="btn gray" href="/admin/posts">返回</a>'
     + '</form></div>'
     + '<script>(function(){var ta=document.getElementById("fcMdText"),bar=document.querySelector(".md-bar"),menu=document.getElementById("fcMdHeadingMenu"),emoji=document.getElementById("fcMdEmojiMenu");if(!ta||!bar)return;'
@@ -538,7 +584,7 @@ module.exports = {
   adminUsersPage,
   adminUserEditPage,
   adminPostsPage,
-  storageInfoCard,
+  runtimeInfoCard,
   adminSettingsPage,
   adminAccountPage,
   adminEditor

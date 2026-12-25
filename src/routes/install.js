@@ -87,7 +87,7 @@ function handleInstall(req, res) {
     state.site.nickname = nickname;
     state.site.mail = mail;
     state.site.avatar = '';
-    state.site.signature = (body.get('signature') || '').trim();
+    state.site.signature = (body.get('signature') || '').trim() || '这家伙很懒，什么都没有留下。';
     state.site.description = state.site.signature;
     const adminUser = {
       uid: 1,
@@ -121,6 +121,7 @@ function handleInstall(req, res) {
     state.comments = [{
       coid: 1,
       cid: 1,
+      uid: adminUser.uid,
       author: nickname,
       mail: mail,
       url: '',
