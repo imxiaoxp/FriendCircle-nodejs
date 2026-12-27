@@ -4,6 +4,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { buildPublic } = require('./minify');
 
 const ROOT = path.join(__dirname, '..');
 const ENTRY = path.join(ROOT, 'server.js');
@@ -77,3 +78,4 @@ chunks.push('})();');
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, chunks.join('\n'), 'utf8');
 console.log('built ' + path.relative(ROOT, OUT) + ' (' + modules.size + ' modules, ' + fs.statSync(OUT).size + ' bytes)');
+buildPublic(ROOT).forEach(function (line) { console.log('minified ' + line); });

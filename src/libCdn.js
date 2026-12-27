@@ -112,7 +112,7 @@ function libUrl(key) {
   return root + item[flavor];
 }
 
-/* 供 app.min.js 按需加载 hls.js / dash.js 使用 */
+/* 供 app.js 按需加载 hls.js / dash.js 使用 */
 function libUrls() {
   return { hls: libUrl('hls'), dash: libUrl('dash') };
 }

@@ -7,7 +7,7 @@ else
   rm -rf dist
 fi
 mkdir -p dist
+cp -R public dist/public
 node tools/build.js
 cp run.sh package.json dist/
-cp -R public dist/public
 chmod 755 dist/run.sh

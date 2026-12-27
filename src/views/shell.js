@@ -124,7 +124,7 @@ function shell(opts) {
     + '<link rel="alternate" type="application/rss+xml" title="' + esc(opt('title', 'FriendCircle')) + ' - RSS 订阅" href="/feed.xml">\n'
     + '<link rel="stylesheet" href="' + esc(libUrl('aplayerCss')) + '">\n'
     + '<script>(function(){var mode=' + JSON.stringify(opt('darkMode', 'auto')) + ';try{var saved=localStorage.getItem("fc-theme-mode");var dark;if(mode==="dark"){dark=true;}else if(mode==="light"){dark=false;}else{dark=saved?saved==="dark":(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}if(dark)document.documentElement.setAttribute("data-theme","dark");}catch(e){}})();</script>\n'
-    + '<link rel="stylesheet" href="/style.min.css?v=' + STYLE_VER + '">\n'
+    + '<link rel="stylesheet" href="/style.css?v=' + STYLE_VER + '">\n'
     + '<style>.fc-text p{margin:.45em 0}.fc-text>:first-child{margin-top:0}.fc-text>:last-child{margin-bottom:0}'
     + '.fc-text h1,.fc-text h2,.fc-text h3,.fc-text h4,.fc-text h5,.fc-text h6{font-weight:600;line-height:1.4;margin:1em 0 .45em}'
     + '.fc-text h1{font-size:1.4em}.fc-text h2{font-size:1.25em}.fc-text h3{font-size:1.12em}.fc-text h4{font-size:1.02em}.fc-text h5{font-size:.96em}.fc-text h6{font-size:.9em;color:var(--texths)}'
@@ -175,7 +175,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('artplayer')) + '"></script>\n'
     + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
     + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
-    + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
+    + '<script src="/app.js?v=' + APP_VER + '"></script>\n'
     + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
     + '</body>\n</html>';
 }

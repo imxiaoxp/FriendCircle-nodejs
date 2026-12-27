@@ -11,12 +11,12 @@ const DATA_DB = path.join(DATA_DIR, 'data.db');
 const PORT = Number(process.env.PORT || 8000);
 const PAGE_SIZE = 4;
 const ENV_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const BUILD = '2.3.1';
+const BUILD = '2.3.2';
 const APP_VER = (() => {
-  try { return String(Math.floor(fs.statSync(path.join(PUBLIC, 'app.min.js')).mtimeMs)); } catch (e) { return '1'; }
+  try { return String(Math.floor(fs.statSync(path.join(PUBLIC, 'app.js')).mtimeMs)); } catch (e) { return '1'; }
 })();
 const STYLE_VER = (() => {
-  try { return String(Math.floor(fs.statSync(path.join(PUBLIC, 'style.min.css')).mtimeMs)); } catch (e) { return '1'; }
+  try { return String(Math.floor(fs.statSync(path.join(PUBLIC, 'style.css')).mtimeMs)); } catch (e) { return '1'; }
 })();
 
 module.exports = {

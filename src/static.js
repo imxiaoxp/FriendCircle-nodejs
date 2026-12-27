@@ -23,7 +23,7 @@ const MIME = {
   '.map': 'application/json; charset=utf-8'
 };
 
-const ROOT_FILES = ['/style.min.css', '/app.min.js', '/OwO.json'];
+const ROOT_FILES = ['/style.css', '/app.js', '/OwO.json'];
 
 function serveStatic(req, res, pathname) {
   let rel = null;
