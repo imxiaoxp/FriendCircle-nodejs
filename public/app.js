@@ -1042,17 +1042,27 @@
       }
     }(i) : a("当前浏览器不支持 DASH 播放")
   }
+  /* HTTPS 页面下归一化 http 媒体地址：本站同源转相对路径，外部站点升级为 https，避免 Mixed Content */
+  function Ls(e) {
+    if ("https:" !== location.protocol || !/^http:\/\//i.test(e || ""))return e;
+    try {
+      var t = new URL(e, location.href);
+      return t.host === location.host ? t.pathname + t.search + t.hash : e.replace(/^http:/i, "https:")
+    } catch (n) {
+      return e
+    }
+  }
   function we() {
     window.APlayer && document.querySelectorAll(".aplayer").forEach(function (e) {
       if (!e.fcApInited) {
-        if (e.dataset.api)return e.fcApInited = !0, void fetch(e.dataset.api).then(function (e) {
+        if (e.dataset.api)return e.fcApInited = !0, void fetch(Ls(e.dataset.api)).then(function (e) {
           return e.json()
         }
         ).then(function (t) {
           if (e.isConnected) {
             var n = (Array.isArray(t) ? t: [t]).map(function (e) {
               return {
-                name: e.name || e.title || "未命名曲目", artist: e.artist || e.author || "", url: e.url || "", cover: e.pic || e.cover || "", lrc: e.lrc || ""
+                name: e.name || e.title || "未命名曲目", artist: e.artist || e.author || "", url: Ls(e.url || ""), cover: Ls(e.pic || e.cover || ""), lrc: e.lrc || ""
               }
             }
             ).filter(function (e) {
@@ -1081,7 +1091,7 @@
           e.fcApInited = !0; try {
             var t = new APlayer({
               container: e, audio: [{
-                name: e.dataset.name || "未命名曲目", artist: e.dataset.artist || "", url: e.dataset.url, cover: e.dataset.cover || "", lrc: e.dataset.lrc || ""
+                name: e.dataset.name || "未命名曲目", artist: e.dataset.artist || "", url: Ls(e.dataset.url), cover: Ls(e.dataset.cover || ""), lrc: e.dataset.lrc || ""
               }
               ], lrcType: e.dataset.lrc ? 3 : 0, loop: "none", preload: "metadata", mutex: !1
             }
@@ -1098,7 +1108,7 @@
       if (!e.fcVideoInited && e.dataset.url) {
         e.fcVideoInited = !0; try {
           var t = e.closest(".play-container"), n = t ? t.querySelectorAll(".video-tab") : [], a = (e.dataset.urls || e.dataset.url || "").split(/\n|&#10;/).map(function (e) {
-            return e.trim()
+            return Ls(e.trim())
           }
           ).filter(function (e) {
             return "" !== e
@@ -1132,10 +1142,10 @@
             }
             )
           }
-          )); var r = document.querySelector(".fc-detail-bar"), o = !!r && !r.classList.contains("fc-archive-bar"), c = a[0] || e.dataset.url || "", l = function (e) {
+          )); var r = document.querySelector(".fc-detail-bar"), o = !!r && !r.classList.contains("fc-archive-bar"), c = Ls(a[0] || e.dataset.url || ""), l = function (e) {
             if (!e)return null; var t = le()[e]; return t && "number" == typeof t.t ? t: null
           }(c), s = l && l.i > 0 && l.i < a.length ? l.i: 0; a.length > 1 && (e.fcTabIndex = s); var d = /Android|iPhone|iPad|iPod|Mobile|Silk/i.test(navigator.userAgent), u = new Artplayer({
-            container: e, url: a[s] || e.dataset.url, type: ve(a[s] || e.dataset.url) ? "m3u8" : ye(a[s] || e.dataset.url) ? "mpd" : "", customType: {
+            container: e, url: Ls(a[s] || e.dataset.url), type: ve(Ls(a[s] || e.dataset.url)) ? "m3u8" : ye(Ls(a[s] || e.dataset.url)) ? "mpd" : "", customType: {
               m3u8: he, mpd: ge
             }, poster: e.dataset.pic || "", setting: !0, playbackRate: !0, fullscreen: !0, fullscreenWeb: o && !d, pip: o && !d, miniProgressBar: !0, mutex: !1, lang: "zh-cn", controls: a.length > 1 ? [{
               position: "left", index: 11, html: '<i class="art-icon art-icon-next hint--rounded hint--top" aria-label="下一集" style="display: flex;"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" fill="currentColor"></path></svg></i>', click: function () {

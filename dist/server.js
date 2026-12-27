@@ -760,6 +760,20 @@ module.exports = {
 "src/http.js": function (module, exports, require) {
 'use strict';
 
+const context = require('./context');
+
+/* HTTPS 页面下允许浏览器把 http 子资源（含 XHR 与重定向目标）升级为 https，
+   避免上游 302 到 http:// 触发 Mixed Content，且无需服务端转发视频字节 */
+function isHttpsReq(req) {
+  if (!req) return false;
+  if (req.socket && req.socket.encrypted) return true;
+  const proto = String(req.headers && req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'https') return true;
+  if (proto === 'http') return false;
+  const host = String(req.headers && req.headers.host || '');
+  return !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+}
+
 function send(res, status, body, headers) {
   /* 客户端已断开或响应已结束时直接放弃，避免向已销毁的 socket 写入 */
   if (!res || res.destroyed || res.writableEnded) return;
@@ -777,7 +791,10 @@ function send(res, status, body, headers) {
 }
 
 function htmlSend(res, body, status) {
-  send(res, status || 200, body, { 'Content-Type': 'text/html; charset=utf-8' });
+  const ctx = context.current();
+  const h = { 'Content-Type': 'text/html; charset=utf-8' };
+  if (isHttpsReq(ctx && ctx.req)) h['Content-Security-Policy'] = 'upgrade-insecure-requests';
+  send(res, status || 200, body, h);
 }
 
 function jsonSend(res, obj, extra, moreHeaders) {
@@ -838,6 +855,30 @@ module.exports = {
   redirect,
   parseCookies,
   readBody
+};
+
+},
+"src/context.js": function (module, exports, require) {
+'use strict';
+
+/* 请求级上下文：让 csrfInput() 等无参视图函数能拿到当前 req/res。
+   零依赖，随 build.js 原样打包。 */
+
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+const store = new AsyncLocalStorage();
+
+function run(req, res, fn) {
+  return store.run({ req: req, res: res }, fn);
+}
+
+function current() {
+  return store.getStore() || null;
+}
+
+module.exports = {
+  run,
+  current
 };
 
 },
@@ -2833,30 +2874,6 @@ module.exports = {
 };
 
 },
-"src/context.js": function (module, exports, require) {
-'use strict';
-
-/* 请求级上下文：让 csrfInput() 等无参视图函数能拿到当前 req/res。
-   零依赖，随 build.js 原样打包。 */
-
-const { AsyncLocalStorage } = require('node:async_hooks');
-
-const store = new AsyncLocalStorage();
-
-function run(req, res, fn) {
-  return store.run({ req: req, res: res }, fn);
-}
-
-function current() {
-  return store.getStore() || null;
-}
-
-module.exports = {
-  run,
-  current
-};
-
-},
 "src/bili.js": function (module, exports, require) {
 'use strict';
 
@@ -4164,7 +4181,7 @@ const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 async function fetchPlaylist(url) {
   const r = await fetchGuarded(url, {
     headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'User-Agent': HLS_UA,
       'Accept': '*/*'
     },
     signal: AbortSignal.timeout(60000)
@@ -4208,6 +4225,8 @@ function firstStreamUri(content) {
   }
   return null;
 }
+
+const HLS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 /* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组） */
 function processM3u8(content, baseUrl, mode) {
@@ -4256,7 +4275,10 @@ function processM3u8(content, baseUrl, mode) {
     if (del.has(i)) return;
     const t = line.trim();
     if (t && t.charAt(0) !== '#') {
-      out.push(m3u8Resolve(baseUrl, t));
+      /* http 放行策略：允许 http 上游播放列表，但输出给浏览器的片段一律升级为 https，
+         配合页面 CSP upgrade-insecure-requests 自动升级 302 跳转中的 http 地址，无需服务端代理流量 */
+      const abs = m3u8Resolve(baseUrl, t);
+      out.push(/^http:\/\//i.test(abs) ? 'https://' + abs.slice(7) : abs);
     } else if (mode === 'segments' && t === '#EXT-X-DISCONTINUITY') {
       const prev = out.length ? out[out.length - 1].trim() : '';
       if (prev !== '#EXT-X-DISCONTINUITY' && prev !== '#EXT-X-ENDLIST') out.push(line);
@@ -8901,7 +8923,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/context.js":{},"src/http.js":{"./context":"src/context.js"},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

@@ -55,7 +55,7 @@ const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 async function fetchPlaylist(url) {
   const r = await fetchGuarded(url, {
     headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'User-Agent': HLS_UA,
       'Accept': '*/*'
     },
     signal: AbortSignal.timeout(60000)
@@ -99,6 +99,8 @@ function firstStreamUri(content) {
   }
   return null;
 }
+
+const HLS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
 /* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组） */
 function processM3u8(content, baseUrl, mode) {
@@ -147,7 +149,10 @@ function processM3u8(content, baseUrl, mode) {
     if (del.has(i)) return;
     const t = line.trim();
     if (t && t.charAt(0) !== '#') {
-      out.push(m3u8Resolve(baseUrl, t));
+      /* http 放行策略：允许 http 上游播放列表，但输出给浏览器的片段一律升级为 https，
+         配合页面 CSP upgrade-insecure-requests 自动升级 302 跳转中的 http 地址，无需服务端代理流量 */
+      const abs = m3u8Resolve(baseUrl, t);
+      out.push(/^http:\/\//i.test(abs) ? 'https://' + abs.slice(7) : abs);
     } else if (mode === 'segments' && t === '#EXT-X-DISCONTINUITY') {
       const prev = out.length ? out[out.length - 1].trim() : '';
       if (prev !== '#EXT-X-DISCONTINUITY' && prev !== '#EXT-X-ENDLIST') out.push(line);
