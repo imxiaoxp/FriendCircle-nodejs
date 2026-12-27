@@ -3,7 +3,7 @@
 const { commentText } = require('./emoji');
 const { send } = require('./http');
 const { csrf } = require('./auth');
-const { mailAvatar, ownerAvatar } = require('./site');
+const { mailAvatar, ownerAvatar, userAvatarUrl } = require('./site');
 const { state } = require('./state');
 const { esc } = require('./utils');
 
@@ -17,13 +17,6 @@ function commentsHtml(cid, permalink, total, limit) {
   const all = approvedComments(cid);
   const list = (limit === null || limit === undefined) ? all : all.slice(-limit);
   if (!list.length) return '';
-  const names = {};
-  list.forEach(function (c) {
-    if (c.parent) {
-      const p = state.comments.find(function (x) { return x.coid === c.parent; });
-      if (p) names[c.coid] = p.author;
-    }
-  });
   let html = '<ul class="fc-comments">';
   list.forEach(function (c) {
     const author = esc(c.author);
@@ -57,7 +50,7 @@ function commentForm(post, ctx, listAll) {
   const asOwner = !!me;
   const hasInfo = asOwner || !!(ctx.author && ctx.mail);
   const token = csrf();
-  const avatar = asOwner ? (me.mail ? mailAvatar(me.mail) : ownerAvatar()) : (hasInfo ? mailAvatar(ctx.mail) : '');
+  const avatar = asOwner ? (userAvatarUrl(me) || (me.mail ? mailAvatar(me.mail) : ownerAvatar())) : (hasInfo ? mailAvatar(ctx.mail) : '');
   let html = '<form class="fc-inline-form" hidden method="post"'
     + ' data-cid="' + post.cid + '"'
     + ' data-permalink="/post/' + post.cid + '/"'

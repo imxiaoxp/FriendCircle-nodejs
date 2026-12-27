@@ -8,7 +8,7 @@ const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('.
 const renderCache = require('../renderCache');
 const { extractLinks, linkCardHtml, linkCardsHtml, linkKey } = require('../linkPreview');
 const postAccess = require('../postAccess');
-const { mailAvatar, opt, siteMailAvatar } = require('../site');
+const { mailAvatar, opt, siteMailAvatar, userAvatarUrl } = require('../site');
 const { state } = require('../state');
 const { esc, fmtDate } = require('../utils');
 
@@ -91,9 +91,9 @@ function cardHtml(post, detail, ctx) {
   const total = approvedComments(post.cid).length;
   const permalink = '/post/' + post.cid + '/';
   const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
-  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', '小羽');
+  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('title', 'FriendCircle');
   const authorUrl = '/author/' + encodeURIComponent(author);
-  const avatar = (owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar();
+  const avatar = userAvatarUrl(owner) || ((owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar());
   const location = post.location || '';
 
   let html = '<article class="fc-card" data-cid="' + post.cid + '">';

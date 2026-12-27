@@ -33,7 +33,10 @@ function serveStatic(req, res, pathname) {
   if (!rel) return false;
 
   const file = path.normalize(path.join(PUBLIC, rel));
-  if (file.indexOf(PUBLIC) !== 0) { send(res, 403, 'Forbidden'); return true; }
+  const relFile = path.relative(PUBLIC, file);
+  if (!relFile || relFile === '..' || relFile.startsWith('..' + path.sep) || path.isAbsolute(relFile)) {
+    send(res, 403, 'Forbidden'); return true;
+  }
   fs.readFile(file, function (err, buf) {
     if (err) { send(res, 404, 'Not Found'); return; }
     const ext = path.extname(file).toLowerCase();

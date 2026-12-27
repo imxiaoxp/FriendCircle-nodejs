@@ -1,9 +1,8 @@
 'use strict';
 
-const { isAdmin } = require('../auth');
 const { APP_VER, STYLE_VER } = require('../config');
 const { libUrl, libUrls } = require('../libCdn');
-const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, siteLogo } = require('../site');
+const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, ownerNickname, siteLogo } = require('../site');
 const { counterStats } = require('../stats');
 const { esc, md5 } = require('../utils');
 
@@ -12,7 +11,7 @@ function musicNoteSvg(cls) {
   return '<svg' + (cls ? ' class="' + cls + '"' : '') + ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>';
 }
 
-function coverHtml(isAdmin) {
+function coverHtml(me) {
   const cover = opt('cover', '/assets/img/cover.jpg');
   const type = opt('coverType', 'auto');
   const video = type === 'video' || (type !== 'image' && /\.(mp4|webm|ogv|mov|m4v)$/i.test(cover));
@@ -49,17 +48,28 @@ function coverHtml(isAdmin) {
   }
   html += '</div>';
 
-  const nick = opt('nickname', opt('title', 'FriendCircle'));
-  const avSrc = avatarSourcePair();
-  const topAvatar = isAdmin ? loginAvatar() : ownerAvatar();
-  html += '<div class="fc-profile"><div class="fc-profile-row"'
-    + ' data-default-name="' + esc(nick) + '"'
-    + ' data-default-avatar="' + esc(topAvatar) + '"'
-    + ' data-avatar-pre="' + esc(avSrc[0]) + '"'
-    + ' data-avatar-suf="' + esc(avSrc[1]) + '">'
-    + '<h4>' + esc(nick) + '</h4>'
-    + '<a href="/admin"><img src="' + esc(topAvatar) + '" alt="' + esc(nick) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
-    + '</div>';
+  const meObj = me && typeof me === 'object' ? me : null;
+  if (opt('profileMode', 'admin') === 'site') {
+    const siteTitle = opt('title', 'FriendCircle');
+    html += '<div class="fc-profile"><div class="fc-profile-row" data-site-profile="1"'
+      + (me ? ' data-login-mail="1"' : '')
+      + '><h4>' + esc(siteTitle) + '</h4>'
+      + '<a href="/"><img src="' + esc(siteLogo()) + '" alt="' + esc(siteTitle) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
+      + '</div>';
+  } else {
+    const nick = meObj ? (meObj.nickname || meObj.username || ownerNickname()) : ownerNickname();
+    const avSrc = avatarSourcePair();
+    const topAvatar = meObj ? loginAvatar(meObj) : ownerAvatar();
+    html += '<div class="fc-profile"><div class="fc-profile-row"'
+      + ' data-default-name="' + esc(nick) + '"'
+      + ' data-default-avatar="' + esc(topAvatar) + '"'
+      + (me ? ' data-login-mail="1" data-login-avatar="' + esc(topAvatar) + '"' : '')
+      + ' data-avatar-pre="' + esc(avSrc[0]) + '"'
+      + ' data-avatar-suf="' + esc(avSrc[1]) + '">'
+      + '<h4>' + esc(nick) + '</h4>'
+      + '<a href="/admin"><img src="' + esc(topAvatar) + '" alt="' + esc(nick) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
+      + '</div>';
+  }
   const signature = opt('signature', '');
   if (signature) html += '<div class="fc-signature"><p>' + esc(signature) + '</p></div>';
   html += '</div>';
@@ -141,7 +151,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('prismToolbar')) + '"></script>\n'
     + '<script src="' + esc(libUrl('prismCopy')) + '"></script>\n'
     + '</head>\n<body>\n<div class="centent">\n<main class="fc-page">\n'
-    + coverHtml(!!opts.admin)
+    + coverHtml(opts.user)
     + (opts.body || '')
     + '</main>\n</div>\n'
     + counterBar()
@@ -152,7 +162,7 @@ function shell(opts) {
     + '<svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>'
     + '<svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>'
     + '</button>'
-    + (opts.admin ? '' : '<button class="fc-float-btn" id="fc-forget" type="button" aria-label="清除你的个人信息" title="清除你的个人信息" data-forget-url="/forget.php" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="8.5" cy="7" r="4" /><line x1="18" y1="8" x2="23" y2="13" /><line x1="23" y1="8" x2="18" y2="13" /></svg></button>')
+    + (opts.user ? '' : '<button class="fc-float-btn" id="fc-forget" type="button" aria-label="清除你的个人信息" title="清除你的个人信息" data-forget-url="/forget.php" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="8.5" cy="7" r="4" /><line x1="18" y1="8" x2="23" y2="13" /><line x1="23" y1="8" x2="18" y2="13" /></svg></button>')
     + '</div>\n'
     + flinkModal()
     + '<div class="fc-search-modal" id="fc-search-modal"><form class="fc-search-bar" method="get" action="/">'
@@ -166,7 +176,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
     + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
     + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
-    + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}if(typeof window.loadMeting==="function")window.loadMeting();if(typeof window.initVideoCollectors==="function")window.initVideoCollectors();if(Array.isArray(window.fcPjaxReloadLines))window.fcPjaxReloadLines.forEach(function(s){try{new Function(s)();}catch(err){}});}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
+    + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
     + '</body>\n</html>';
 }
 

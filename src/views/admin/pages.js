@@ -1,7 +1,6 @@
 'use strict';
 
 const os = require('node:os');
-const path = require('node:path');
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
 const { BUILD, PORT } = require('../../config');
@@ -12,20 +11,21 @@ const { getStorage, getStorageNote, getStorageReady, storageFromEnv } = require(
 const { esc, fmtDate } = require('../../utils');
 const { adminShell } = require('./shell');
 
-/* 编辑器音乐按钮：直接插入 [Music url="" title="" author="" pic=""] 短代码。
-   选中文本时填入 url；url 由渲染层判断是 Meting 链接还是普通音频地址。 */
-const MUSIC_TEMPLATE = '[Music url="" title="" author="" pic=""]';
-const MUSIC_CURSOR = MUSIC_TEMPLATE.indexOf('url="') + 'url="'.length;
+/* 编辑器音乐按钮：下拉选择两种插入格式，均对应 src/media.js 已支持的 [Music] 短代码。
+   选中文本时按格式自动填入地址或平台标识；url 由渲染层判断是 Meting 链接还是普通音频地址。 */
 const MUSIC_INSERT_JS = `
-function insertMusicShortcode() {
+function insertMusic(k) {
   var s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
   var sel = v.slice(s, e).trim();
-  if (sel && (/^https?:\\/\\//i.test(sel) || /^(netease|tencent|kuwo|baidu|xiami)[\\/:]/i.test(sel))) {
-    var tpl = '[Music url="' + sel.replace(/"/g, '%22') + '" title="" author="" pic=""]';
-    insert(tpl);
+  var usable = /^https?:\\/\\//i.test(sel) || /^(netease|tencent|kuwo|baidu|xiami)[\\/:]/i.test(sel);
+  if (k === 'meting') {
+    var mid = usable ? sel.replace(/"/g, '%22') : '';
+    insert('[Music]' + mid + '[/Music]', 7 + mid.length);
     return;
   }
-  insert(${JSON.stringify(MUSIC_TEMPLATE)}, ${MUSIC_CURSOR});
+  if (usable) { insert('[Music url="' + sel.replace(/"/g, '%22') + '" title="" author="" pic=""]'); return; }
+  var tpl = '[Music url="" title="" author="" pic=""]';
+  insert(tpl, tpl.indexOf('url="') + 5);
 }
 `;
 
@@ -284,7 +284,8 @@ function runtimeInfoCard() {
 
   const rows = [];
   rows.push(['应用版本', BUILD]);
-  rows.push(['运行模式', path.basename(__dirname) === 'dist' ? '打包单文件（dist）' : '源码模式']);
+  /* 打包器把所有模块内联进同一 IIFE，__modules 只在 dist/server.js 中存在，与部署目录名无关 */
+  rows.push(['运行模式', typeof __modules !== 'undefined' ? '打包单文件' : '源码模式']);
   rows.push(['Node.js', process.version]);
   rows.push(['操作系统', (sysNames[process.platform] || process.platform) + ' ' + process.arch]);
   rows.push(['CPU', (cpus && cpus.length ? cpus.length + ' 核' : '未知')
@@ -334,16 +335,28 @@ function adminSettingsPage(error, ok, user) {
   if (ok) html += '<div class="msg ok">' + esc(ok === true ? '设置已保存。' : ok) + '</div>';
   html += '<div class="card"><h2>站点设置</h2><form method="post" action="/admin/settings">'
     + csrfInput()
-    + '<label>站点 LOGO 地址<input type="text" name="logo" value="' + esc(opt('logo', '')) + '" placeholder="留空则使用默认图标，支持 PNG / SVG / WebP 等图片地址"></label>'
-    + '<div class="row"><label>站点标题<input type="text" name="title" value="' + esc(opt('title', '')) + '"></label>'
-    + '<label>默认显示昵称<input type="text" name="nickname" value="' + esc(opt('nickname', '')) + '"></label></div>'
-    + '<label>个性签名<input type="text" name="signature" value="' + esc(opt('signature', '')) + '"></label>'
+    + '<label>背景音乐（每行：地址|歌名）<textarea name="bgm">' + esc(opt('bgm', '')) + '</textarea></label>'
+    + '<label>友情链接（每行：名称|地址|头像）<textarea name="friends">' + esc(opt('friends', '')) + '</textarea></label>'
+    + '<label>RSS 订阅入口<select name="rssEnabled">' + onOff('rssEnabled', '0') + '</select></label>'
     + '<div class="row"><label>封面地址（图片或视频）<input type="text" name="cover" value="' + esc(opt('cover', '')) + '"></label>'
     + '<label>封面类型<select name="coverType">'
     + ['auto', 'image', 'video'].map(function (v) {
       return '<option value="' + v + '"' + (opt('coverType', 'auto') === v ? ' selected' : '') + '>' + ({ auto: '自动识别', image: '图片', video: '视频' })[v] + '</option>';
     }).join('') + '</select></label></div>'
-    + '<div class="row"><label>顶部头像地址<input type="text" name="avatar" value="' + esc(opt('avatar', '')) + '" placeholder="留空则按账号邮箱显示 Gravatar"></label>'
+    + '<div class="row"><label>顶部显示方式<select name="profileMode">'
+    + '<option value="admin"' + (opt('profileMode', 'admin') !== 'site' ? ' selected' : '') + '>管理员头像/昵称</option>'
+    + '<option value="site"' + (opt('profileMode', 'admin') === 'site' ? ' selected' : '') + '>站点 LOGO/标题</option>'
+    + '</select></label>'
+    + '<label>站点 LOGO 地址<input type="text" name="logo" value="' + esc(opt('logo', '')) + '" placeholder="留空则使用默认图标，支持 PNG / SVG / WebP 等图片地址"></label></div>'
+    + '<div class="row"><label>站点标题<input type="text" name="title" value="' + esc(opt('title', '')) + '"></label>'
+    + '<label>个性签名<input type="text" name="signature" value="' + esc(opt('signature', '')) + '"></label></div>'
+    + '<div class="row"><label>首页评论显示条数<input type="text" name="inlineComments" value="' + esc(opt('inlineComments', 5)) + '"></label>'
+    + '<label>评论审核<select name="commentReview"><option value="1"' + (opt('commentReview', '1') === '1' ? ' selected' : '') + '>开启（游客评论需审核）</option><option value="0"' + (opt('commentReview', '1') === '0' ? ' selected' : '') + '>关闭（直接显示）</option></select></label>'
+    + '<label>开放注册<select name="registerEnabled"><option value="1"' + (opt('registerEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('registerEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label></div>'
+    + '<div class="row"><label>暗色模式<select name="darkMode">'
+    + ['auto', 'light', 'dark'].map(function (v) {
+      return '<option value="' + v + '"' + (opt('darkMode', 'auto') === v ? ' selected' : '') + '>' + ({ auto: '跟随系统', light: '仅亮色', dark: '仅暗色' })[v] + '</option>';
+    }).join('') + '</select></label>'
     + '<label>Gravatar 镜像<select name="avatarSource">'
     + [
       ['gravatar', 'Gravatar 官方'],
@@ -359,23 +372,13 @@ function adminSettingsPage(error, ok, user) {
     ].map(function (pair) {
       return '<option value="' + pair[0] + '"' + (opt('avatarSource', 'gravatar') === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
     }).join('') + '</select></label></div>'
-    + '<div class="row"><label>暗色模式<select name="darkMode">'
-    + ['auto', 'light', 'dark'].map(function (v) {
-      return '<option value="' + v + '"' + (opt('darkMode', 'auto') === v ? ' selected' : '') + '>' + ({ auto: '跟随系统', light: '仅亮色', dark: '仅暗色' })[v] + '</option>';
-    }).join('') + '</select></label>'
-    + '<label>首页评论显示条数<input type="text" name="inlineComments" value="' + esc(opt('inlineComments', 5)) + '"></label>'
-    + '<label>评论审核<select name="commentReview"><option value="1"' + (opt('commentReview', '1') === '1' ? ' selected' : '') + '>开启（游客评论需审核）</option><option value="0"' + (opt('commentReview', '1') === '0' ? ' selected' : '') + '>关闭（直接显示）</option></select></label>'
-    + '<label>开放注册<select name="registerEnabled"><option value="1"' + (opt('registerEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('registerEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label></div>'
-    + '<label>背景音乐（每行：地址|歌名）<textarea name="bgm">' + esc(opt('bgm', '')) + '</textarea></label>'
-    + '<label>友情链接（每行：名称|地址|头像）<textarea name="friends">' + esc(opt('friends', '')) + '</textarea></label>'
     + '<div class="row"><label>访问统计<select name="counterEnabled"><option value="1"' + (opt('counterEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('counterEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label>'
     + '<label>统计位置<select name="counterPosition">'
     + ['bottom-right', 'bottom-left', 'top-right', 'top-left'].map(function (v) {
       return '<option value="' + v + '"' + (opt('counterPosition', 'bottom-right') === v ? ' selected' : '') + '>' + v + '</option>';
     }).join('') + '</select></label>'
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
-    + '<div class="row"><label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
-    + '<label>RSS 订阅入口<select name="rssEnabled">' + onOff('rssEnabled', '0') + '</select></label></div>'
+    + '<label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
 
   const libSource = normalizeSource(opt('libSource', 'jsdelivr'));
@@ -458,7 +461,8 @@ function adminAccountPage(error, ok, user) {
     + '<form method="post" action="/admin/profile">'
     + csrfInput()
     + '<div class="row"><label>昵称<input type="text" name="nickname" value="' + esc(user.nickname || '') + '" required></label>'
-    + '<label>邮箱<input type="email" name="mail" value="' + esc(user.mail || '') + '" placeholder="用于 Gravatar 头像"></label></div>'
+    + '<label>邮箱<input type="email" name="mail" value="' + esc(user.mail || '') + '" placeholder="未设置自定义头像时用于 Gravatar 头像"></label></div>'
+    + '<label>自定义头像地址<input type="text" name="avatar" value="' + esc(user.avatar || '') + '" placeholder="站内路径（如 /assets/img/...）或 http(s) 图片地址；留空则按邮箱使用 Gravatar"></label>'
     + '<button class="btn" type="submit">保存资料</button></form></div>';
   html += '<div class="card"><h2>修改密码</h2>'
     + '<form method="post" action="/admin/password">'
@@ -513,7 +517,11 @@ function adminEditor(post, error, user) {
     + '<button type="button" data-md="table" title="表格"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></button>'
     + '<button type="button" data-md="hr" title="分割线"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="12" x2="20" y2="12"/></svg></button>'
     + '<span class="md-sep"></span>'
-    + '<button type="button" data-md="music" title="插入音乐（音频直链或 Meting）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></button>'
+    + '<span class="md-drop"><button type="button" data-md="music" title="插入音乐（选择格式）" aria-haspopup="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><svg class="md-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>'
+    + '<div class="md-menu" id="fcMdMusicMenu" style="left:auto;right:0;min-width:200px">'
+    + '<button type="button" data-music="url">音频直链 / 自动识别</button>'
+    + '<button type="button" data-music="meting">Meting 平台链接</button>'
+    + '</div></span>'
     + '<button type="button" data-md="video" title="插入视频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg></button>'
     + '<span class="md-sep"></span>'
     + '<span class="md-drop"><button type="button" data-md="emoji" title="插入表情" aria-haspopup="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></button>'
@@ -536,7 +544,7 @@ function adminEditor(post, error, user) {
     + (isNew ? '' : '<label><span><input type="checkbox" name="clearEnc" value="1"> 清除已设置的密码</span></label>')
     + '<button class="btn" type="submit">保存</button> <a class="btn gray" href="/admin/posts">返回</a>'
     + '</form></div>'
-    + '<script>(function(){var ta=document.getElementById("fcMdText"),bar=document.querySelector(".md-bar"),menu=document.getElementById("fcMdHeadingMenu"),emoji=document.getElementById("fcMdEmojiMenu");if(!ta||!bar)return;'
+    + '<script>(function(){var ta=document.getElementById("fcMdText"),bar=document.querySelector(".md-bar"),menu=document.getElementById("fcMdHeadingMenu"),emoji=document.getElementById("fcMdEmojiMenu"),music=document.getElementById("fcMdMusicMenu");if(!ta||!bar)return;'
     + 'function surround(a,b,ph){var s=ta.selectionStart,e=ta.selectionEnd,v=ta.value,sel=v.slice(s,e)||ph;ta.value=v.slice(0,s)+a+sel+b+v.slice(e);ta.focus();ta.selectionStart=s+a.length;ta.selectionEnd=s+a.length+sel.length;rec();}'
     + 'function each(pre){var s=ta.selectionStart,e=ta.selectionEnd,v=ta.value;var ls=v.lastIndexOf("\\n",s-1)+1,le=v.indexOf("\\n",e);if(le<0)le=v.length;var block=v.slice(ls,le).split("\\n").map(function(l){return pre+l;}).join("\\n");ta.value=v.slice(0,ls)+block+v.slice(le);ta.focus();ta.selectionStart=ls+pre.length;ta.selectionEnd=ls+block.length;rec();}'
     + 'function link(img){var s=ta.selectionStart,e=ta.selectionEnd,v=ta.value,sel=v.slice(s,e)||(img?"图片描述":"链接文字");var t=(img?"![":"[")+sel+"]()";ta.value=v.slice(0,s)+t+v.slice(e);ta.focus();var p=s+t.length-1;ta.selectionStart=p;ta.selectionEnd=p;rec();}'
@@ -547,20 +555,22 @@ function adminEditor(post, error, user) {
     + 'function undo(){rec();if(hi>0){hi-=1;applyHistory(hist[hi]);}}'
     + 'function redo(){if(hi<hist.length-1){hi+=1;applyHistory(hist[hi]);}}'
     + 'ta.addEventListener("input",rec);'
-    + 'function closeMenu(){if(menu)menu.classList.remove("open");if(emoji)emoji.classList.remove("open");}'
+    + 'function closeMenu(){if(menu)menu.classList.remove("open");if(emoji)emoji.classList.remove("open");if(music)music.classList.remove("open");}'
     + MUSIC_INSERT_JS
     + 'var owoLoaded=false,owoLoading=false;'
     + 'function owoRender(d){var gs=Object.keys(d).filter(function(n){var g=d[n];return g&&Array.isArray(g.container)&&g.container.length;});if(!gs.length){emoji.innerHTML="<div class=\\"md-owo-msg\\">暂无表情</div>";return;}var tabs="",pages="";gs.forEach(function(n,i){tabs+="<button type=\\"button\\" class=\\"md-owo-tab"+(i?"":" active")+"\\" data-idx=\\""+i+"\\">"+n.replace(/[<>&"]/g,"")+"</button>";pages+="<div class=\\"md-owo-page"+(i?"":" active")+"\\" data-idx=\\""+i+"\\">"+d[n].container.map(function(it){if(!it||!it.text||!it.icon)return "";return "<button type=\\"button\\" class=\\"md-owo-item\\" data-text=\\""+String(it.text).replace(/"/g,"&quot;")+"\\" data-raw=\\""+(d[n].type!=="image"?"1":"0")+"\\">"+it.icon+"</button>";}).join("")+"</div>";});emoji.innerHTML=(gs.length>1?"<div class=\\"md-owo-tabs\\">"+tabs+"</div>":"")+"<div class=\\"md-owo-pages\\">"+pages+"</div>";}'
     + 'function owoLoad(){if(owoLoaded||owoLoading)return;owoLoading=true;emoji.innerHTML="<div class=\\"md-owo-msg\\">加载中…</div>";fetch("/OwO.json",{credentials:"same-origin"}).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){owoLoaded=true;owoLoading=false;owoRender(d);}).catch(function(){owoLoading=false;emoji.innerHTML="<div class=\\"md-owo-msg\\">表情加载失败，请重试</div>";});}'
     + 'bar.addEventListener("click",function(ev){'
+    + 'var mb=ev.target.closest("button[data-music]");if(mb){ev.preventDefault();closeMenu();insertMusic(mb.getAttribute("data-music"));return;}'
     + 'var ob=ev.target.closest(".md-owo-item");if(ob){ev.preventDefault();var raw=ob.getAttribute("data-raw")==="1",t=ob.getAttribute("data-text")||"";insert(raw?t:"{:"+t+":}");return;}'
     + 'var tb=ev.target.closest(".md-owo-tab");if(tb){ev.preventDefault();var ix=tb.getAttribute("data-idx");emoji.querySelectorAll(".md-owo-tab").forEach(function(x){x.classList.toggle("active",x.getAttribute("data-idx")===ix);});emoji.querySelectorAll(".md-owo-page").forEach(function(x){x.classList.toggle("active",x.getAttribute("data-idx")===ix);});return;}'
     + 'var hb=ev.target.closest("button[data-h]");if(hb){ev.preventDefault();each("######".slice(0,Number(hb.getAttribute("data-h")))+" ");closeMenu();return;}'
     + 'var b=ev.target.closest("button[data-md]");if(!b)return;ev.preventDefault();var k=b.getAttribute("data-md");'
     + 'if(k==="h"){var o1=menu&&menu.classList.contains("open");closeMenu();if(menu&&!o1)menu.classList.add("open");return;}'
-    + 'if(k==="emoji"){var o2=emoji&&emoji.classList.contains("open");closeMenu();if(emoji&&!o2){emoji.classList.add("open");owoLoad();}return;}closeMenu();'
-    + 'switch(k){case "undo":undo();break;case "redo":redo();break;case "bold":surround("**","**","粗体");break;case "italic":surround("*","*","斜体");break;case "underline":surround("<u>","</u>","下划线");break;case "strike":surround("~~","~~","删除线");break;case "code":surround("`","`","代码");break;case "quote":each("> ");break;case "ul":each("- ");break;case "ol":each("1. ");break;case "task":each("- [ ] ");break;case "codeblock":insert("```\\n\\n```",4);break;case "table":insert("\\n| 列1 | 列2 |\\n| --- | --- |\\n| 内容 | 内容 |\\n");break;case "hr":insert("\\n---\\n");break;case "link":link(false);break;case "image":link(true);break;case "music":insertMusicShortcode();break;case "video":insert("[play]\\n\\n[/play]",7);break;}});'
-    + 'document.addEventListener("click",function(ev){if(menu&&!bar.contains(ev.target))closeMenu();});'
+    + 'if(k==="emoji"){var o2=emoji&&emoji.classList.contains("open");closeMenu();if(emoji&&!o2){emoji.classList.add("open");owoLoad();}return;}'
+    + 'if(k==="music"){var o3=music&&music.classList.contains("open");closeMenu();if(music&&!o3)music.classList.add("open");return;}closeMenu();'
+    + 'switch(k){case "undo":undo();break;case "redo":redo();break;case "bold":surround("**","**","粗体");break;case "italic":surround("*","*","斜体");break;case "underline":surround("<u>","</u>","下划线");break;case "strike":surround("~~","~~","删除线");break;case "code":surround("`","`","代码");break;case "quote":each("> ");break;case "ul":each("- ");break;case "ol":each("1. ");break;case "task":each("- [ ] ");break;case "codeblock":insert("```\\n\\n```",4);break;case "table":insert("\\n| 列1 | 列2 |\\n| --- | --- |\\n| 内容 | 内容 |\\n");break;case "hr":insert("\\n---\\n");break;case "link":link(false);break;case "image":link(true);break;case "music":insertMusic("url");break;case "video":insert("[play]\\n\\n[/play]",7);break;}});'
+    + 'document.addEventListener("click",function(ev){if(!bar.contains(ev.target))closeMenu();});'
     + '})();</script>';
   const collectParse = JSON.stringify(String(opt('collectParse', '') || '')).replace(/</g, '\\u003c');
   html += '<script>(function(){'

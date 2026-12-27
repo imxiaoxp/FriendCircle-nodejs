@@ -27,11 +27,10 @@ function emptyState() {
     site: {
       title: 'FriendCircle',
       description: '',
-      nickname: '',
       signature: '',
       cover: '/assets/img/cover.jpg',
       coverType: 'auto',
-      avatar: '',
+      profileMode: 'admin',
       avatarSource: 'gravatar',
       logo: '',
       mail: '',

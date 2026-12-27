@@ -78,32 +78,65 @@ function mailAvatar(mail) {
   return src[0] + md5(String(mail).trim().toLowerCase()) + src[1];
 }
 
+/* 账号自定义头像地址：仅允许站内相对路径或 http(s) 图片地址 */
+function userAvatarUrl(user) {
+  const a = String((user && user.avatar) || '').trim();
+  if (!a) return '';
+  if (/^\/(?!\/)/.test(a)) return a;
+  if (/^https?:\/\/\S+$/i.test(a)) return a;
+  return '';
+}
+
+/* 账号头像：自定义头像优先，否则按邮箱走头像源，最后回退默认图 */
+function accountAvatar(user) {
+  const custom = userAvatarUrl(user);
+  if (custom) return custom;
+  const mail = String((user && user.mail) || '').trim();
+  return mail ? mailAvatar(mail) : '/assets/img/avatar.svg';
+}
+
+function ownerUser() {
+  return state.users.find(function (u) { return u.role === 'admin'; }) || state.users[0] || null;
+}
+
 /* 博主邮箱：以管理员账号的邮箱为准（在账号设置里维护），旧数据回退到站点设置里的值 */
 function ownerMail() {
-  const adm = state.users.find(function (u) { return u.role === 'admin'; }) || state.users[0];
+  const adm = ownerUser();
   const m = adm && adm.mail ? String(adm.mail).trim() : '';
   return m || String(opt('mail', '') || '').trim();
 }
 
-/* 博主头像：自定义地址优先，否则用管理员账号邮箱走头像源，最后回退默认图 */
+/* 博主昵称：以管理员账号为准，兼容旧数据回退站点标题 */
+function ownerNickname() {
+  const adm = ownerUser();
+  return (adm && (adm.nickname || adm.username)) || opt('title', 'FriendCircle');
+}
+
+/* 顶部头像（访客）：管理员账号自定义头像 → 邮箱头像 → 默认图 */
 function ownerAvatar() {
-  const a = String(opt('avatar', '') || '').trim();
-  if (a && a !== '/assets/img/avatar.svg') return a;
+  const custom = userAvatarUrl(ownerUser());
+  if (custom) return custom;
   const mail = ownerMail();
   if (mail) return mailAvatar(mail);
   return '/assets/img/avatar.svg';
 }
 
-/* 动态卡片头像固定用邮箱头像（不受自定义头像影响） */
+/* 动态卡片头像：账号自定义头像优先，否则用邮箱头像 */
 function siteMailAvatar() {
+  const custom = userAvatarUrl(ownerUser());
+  if (custom) return custom;
   const mail = ownerMail();
   return mail ? mailAvatar(mail) : '/assets/img/avatar.svg';
 }
 
-/* 登录状态下统一用博主邮箱头像；未配置邮箱时回退原头像逻辑 */
-function loginAvatar() {
-  const mail = ownerMail();
-  return mail ? mailAvatar(mail) : ownerAvatar();
+/* 登录状态下：按当前登录账号取自定义头像 → 该账号邮箱头像；未设置时回退顶部默认头像 */
+function loginAvatar(user) {
+  const u = user || ownerUser();
+  const custom = userAvatarUrl(u);
+  if (custom) return custom;
+  const mail = String((u && u.mail) || '').trim();
+  if (mail) return mailAvatar(mail);
+  return ownerAvatar();
 }
 
 module.exports = {
@@ -114,7 +147,10 @@ module.exports = {
   friendList,
   avatarSourcePair,
   mailAvatar,
+  userAvatarUrl,
+  accountAvatar,
   ownerMail,
+  ownerNickname,
   ownerAvatar,
   siteMailAvatar,
   loginAvatar

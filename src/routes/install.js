@@ -84,9 +84,7 @@ function handleInstall(req, res) {
     }
 
     state.site.title = title;
-    state.site.nickname = nickname;
     state.site.mail = mail;
-    state.site.avatar = '';
     state.site.signature = (body.get('signature') || '').trim() || '这家伙很懒，什么都没有留下。';
     state.site.description = state.site.signature;
     const adminUser = {

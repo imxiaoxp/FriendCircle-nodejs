@@ -12,7 +12,7 @@ const __modules = {
 
 const http = require('node:http');
 const { PORT, DATA_DB } = require('./src/config');
-const { bootStorage } = require('./src/storage');
+const { bootStorage, getStorage, getStorageNote } = require('./src/storage');
 const { syncEnvPassword } = require('./src/state');
 const { handleRequest } = require('./src/router');
 
@@ -28,7 +28,15 @@ bootStorage()
   .then(function () {
     server.listen(PORT, '0.0.0.0', function () {
       console.log('FriendCircle node app listening on ' + PORT);
-      console.log('data db: ' + DATA_DB);
+      const st = getStorage() || { type: 'sqlite' };
+      if (st.type === 'sqlite') {
+        console.log('storage: 本地 SQLite (' + DATA_DB + ')');
+      } else {
+        const target = [st.host || st.url || '', st.port ? ':' + st.port : '', st.database ? '/' + st.database : ''].join('');
+        console.log('storage: ' + st.type + (target ? ' (' + target + ')' : ''));
+      }
+      const note = getStorageNote();
+      if (note) console.log('storage status: ' + note);
     });
   });
 
@@ -47,7 +55,7 @@ const DATA_DB = path.join(DATA_DIR, 'data.db');
 const PORT = Number(process.env.PORT || 8000);
 const PAGE_SIZE = 4;
 const ENV_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const BUILD = '2.3.0';
+const BUILD = '2.3.1';
 const APP_VER = (() => {
   try { return String(Math.floor(fs.statSync(path.join(PUBLIC, 'app.min.js')).mtimeMs)); } catch (e) { return '1'; }
 })();
@@ -490,11 +498,10 @@ function emptyState() {
     site: {
       title: 'FriendCircle',
       description: '',
-      nickname: '',
       signature: '',
       cover: '/assets/img/cover.jpg',
       coverType: 'auto',
-      avatar: '',
+      profileMode: 'admin',
       avatarSource: 'gravatar',
       logo: '',
       mail: '',
@@ -1633,7 +1640,7 @@ const rateLimit = require('./rateLimit');
 const { handleInstall } = require('./routes/install');
 const { handleToolParse } = require('./routes/tools');
 const { fetchLinkMeta } = require('./linkPreview');
-const { mailAvatar, opt, ownerAvatar } = require('./site');
+const { mailAvatar, opt, ownerAvatar, userAvatarUrl } = require('./site');
 const session = require('./session');
 const { makeAdmin, saveState, state, verifyAdmin } = require('./state');
 const { isRemoteBootFailed } = require('./storage');
@@ -2092,6 +2099,7 @@ async function handleRequestInner(req, res) {
         }
         const nickname = (body.get('nickname') || '').trim();
         const mail = (body.get('mail') || '').trim();
+        const avatar = (body.get('avatar') || '').trim();
         if (!nickname) { htmlSend(res, adminAccountPage('昵称不能为空', '', me)); return; }
         if (nameTaken(nickname, me.uid)) { htmlSend(res, adminAccountPage('该昵称已被其他账号使用', '', me)); return; }
         if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
@@ -2099,9 +2107,14 @@ async function handleRequestInner(req, res) {
           return;
         }
         if (mailTaken(mail, me.uid)) { htmlSend(res, adminAccountPage('该邮箱已被其他账号使用', '', me)); return; }
+        if (avatar && !userAvatarUrl({ avatar: avatar })) {
+          htmlSend(res, adminAccountPage('自定义头像地址需为站内路径或 http(s) 图片地址', '', me));
+          return;
+        }
         const oldMail = me.mail;
         me.nickname = nickname;
         me.mail = mail;
+        me.avatar = avatar;
         syncUserContent(state, me, nickname, mail, [oldMail]);
         saveState();
         redirect(res, '/admin/account?ok=1');
@@ -2336,21 +2349,15 @@ async function handleRequestInner(req, res) {
         if (!safeEqual(body.get('csrf') || '', csrf())) { redirect(res, '/admin/settings'); return; }
         /* 分容器提交：只更新当前表单实际包含的字段，避免互相覆盖 */
         const has = function (k) { return body.has(k); };
-        const oldNickname = opt('nickname', '');
-        ['title', 'nickname', 'signature', 'cover', 'avatar', 'logo', 'bgm', 'friends'].forEach(function (k) {
+        ['title', 'signature', 'cover', 'logo', 'bgm', 'friends'].forEach(function (k) {
           if (has(k)) state.site[k] = String(body.get(k) || '').trim();
         });
+        /* 订阅源频道描述跟随后台个性签名 */
+        if (has('signature')) state.site.description = state.site.signature;
+        if (has('profileMode')) state.site.profileMode = body.get('profileMode') === 'site' ? 'site' : 'admin';
         if (has('avatarSource')) {
           const src = String(body.get('avatarSource') || '').trim();
           state.site.avatarSource = ['gravatar', 'cravatar', 'weavatar', 'loli', 'lty', 'gravatarCn', 'sep', 'zeruns', 'qbox', 'helingqi'].indexOf(src) !== -1 ? src : 'gravatar';
-        }
-        /* 管理员账号昵称与站点昵称保持一致（未单独改过账号昵称时） */
-        if (has('nickname')) {
-          const adm = state.users.find(function (x) { return x.role === 'admin'; });
-          if (adm && adm.nickname === oldNickname && state.site.nickname && state.site.nickname !== oldNickname) {
-            adm.nickname = state.site.nickname;
-            syncUserContent(state, adm, adm.nickname);
-          }
         }
         if (has('coverType')) {
           state.site.coverType = ['auto', 'image', 'video'].indexOf(body.get('coverType')) !== -1 ? body.get('coverType') : 'auto';
@@ -2409,7 +2416,7 @@ async function handleRequestInner(req, res) {
         const newMailPass = String(body.get('smtpPass') || '');
         if (newMailPass) state.site.smtpPass = newMailPass;
         saveState();
-        redirect(res, '/admin/settings');
+        redirect(res, '/admin/settings?ok=1');
       });
       return;
     }
@@ -2450,7 +2457,7 @@ async function handleRequestInner(req, res) {
 
   /* RSS */
   if (pathname === '/feed.xml') {
-    send(res, 200, buildFeed(req), { 'Content-Type': 'application/rss+xml; charset=utf-8' });
+    send(res, 200, buildFeed(req), { 'Content-Type': 'text/xml; charset=utf-8' });
     return;
   }
 
@@ -2468,13 +2475,13 @@ async function handleRequestInner(req, res) {
       if (!safeEqual(body.get('csrf') || '', csrf())) {
         const msg = '页面已过期，请重试';
         if (ajax) { jsonSend(res, 400, { ok: false, error: msg }); return; }
-        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 400);
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), user: currentUser(req) }), 400);
         return;
       }
       if (!postAccess.verifyPassword(post, body.get('password') || '')) {
         const msg = '密码不正确，请重试';
         if (ajax) { jsonSend(res, 403, { ok: false, error: msg }); return; }
-        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 403);
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), user: currentUser(req) }), 403);
         return;
       }
       if (ajax) { jsonSend(res, { ok: true, back: back }, { 'Set-Cookie': postAccess.unlockCookie(cid) }); return; }
@@ -2496,7 +2503,7 @@ async function handleRequestInner(req, res) {
     if (postAccess.isEncrypted(post) && !postAccess.canBypassLock(me, post)
       && !postAccess.isUnlocked(parseCookies(req), post.cid)) {
       const body = unlockPage(post, '', ctx);
-      htmlSend(res, shell({ archiveTitle: '加密动态', body: body, admin: isAdmin(req) }));
+      htmlSend(res, shell({ archiveTitle: '加密动态', body: body, user: currentUser(req) }));
       return;
     }
     recordVisit(req);
@@ -2505,7 +2512,7 @@ async function handleRequestInner(req, res) {
       + '<span class="fc-detail-title">详情</span></div>'
       + cardHtml(post, true, ctx)
       + '<div class="footer"><span class="footer-text">没有更多了</span></div>';
-    htmlSend(res, shell({ archiveTitle: post.title, body: body, admin: isAdmin(req) }));
+    htmlSend(res, shell({ archiveTitle: post.title, body: body, user: currentUser(req) }));
     return;
   }
 
@@ -2525,7 +2532,7 @@ async function handleRequestInner(req, res) {
       + '<span class="fc-text fc-page-text">' + content + '</span>'
       + '</div></div></article>'
       + '<div class="footer"><span class="footer-text">没有更多了</span></div>';
-    htmlSend(res, shell({ archiveTitle: page.title, body: body, admin: isAdmin(req) }));
+    htmlSend(res, shell({ archiveTitle: page.title, body: body, user: currentUser(req) }));
     return;
   }
 
@@ -2579,13 +2586,13 @@ async function handleRequestInner(req, res) {
   const ctx = requestCtx(req);
   const basePath = isIndex ? '/' : pathname;
   const body = listBody(slice, page, totalPages, archiveTitle, isIndex, filterQuery, ctx, basePath);
-  htmlSend(res, shell({ archiveTitle: archiveTitle, body: body, admin: isAdmin(req) }));
+  htmlSend(res, shell({ archiveTitle: archiveTitle, body: body, user: currentUser(req) }));
 }
 
 function notFound(req, res) {
   const body = '<div class="fc-detail-bar"><a class="fc-detail-back" href="/">返回</a><span class="fc-detail-title">404</span></div>'
     + '<div class="fc-empty">页面不存在</div>';
-  htmlSend(res, shell({ archiveTitle: '404', body: body, admin: isAdmin(req) }), 404);
+  htmlSend(res, shell({ archiveTitle: '404', body: body, user: currentUser(req) }), 404);
 }
 
 /* ==================== 点赞 / 评论接口 ==================== */
@@ -2696,7 +2703,7 @@ function handleComment(req, res) {
       '__typecho_remember_mail=' + encodeURIComponent(mail) + '; Path=/; Max-Age=2592000; SameSite=Lax',
       '__typecho_remember_url=' + encodeURIComponent(url) + '; Path=/; Max-Age=2592000; SameSite=Lax'
     ];
-    const avatarOut = me ? (me.mail ? mailAvatar(me.mail) : ownerAvatar()) : mailAvatar(mail);
+    const avatarOut = me ? (userAvatarUrl(me) || (me.mail ? mailAvatar(me.mail) : ownerAvatar())) : mailAvatar(mail);
     jsonSend(res, {
       list: list,
       avatar: avatarOut,
@@ -3726,32 +3733,65 @@ function mailAvatar(mail) {
   return src[0] + md5(String(mail).trim().toLowerCase()) + src[1];
 }
 
+/* 账号自定义头像地址：仅允许站内相对路径或 http(s) 图片地址 */
+function userAvatarUrl(user) {
+  const a = String((user && user.avatar) || '').trim();
+  if (!a) return '';
+  if (/^\/(?!\/)/.test(a)) return a;
+  if (/^https?:\/\/\S+$/i.test(a)) return a;
+  return '';
+}
+
+/* 账号头像：自定义头像优先，否则按邮箱走头像源，最后回退默认图 */
+function accountAvatar(user) {
+  const custom = userAvatarUrl(user);
+  if (custom) return custom;
+  const mail = String((user && user.mail) || '').trim();
+  return mail ? mailAvatar(mail) : '/assets/img/avatar.svg';
+}
+
+function ownerUser() {
+  return state.users.find(function (u) { return u.role === 'admin'; }) || state.users[0] || null;
+}
+
 /* 博主邮箱：以管理员账号的邮箱为准（在账号设置里维护），旧数据回退到站点设置里的值 */
 function ownerMail() {
-  const adm = state.users.find(function (u) { return u.role === 'admin'; }) || state.users[0];
+  const adm = ownerUser();
   const m = adm && adm.mail ? String(adm.mail).trim() : '';
   return m || String(opt('mail', '') || '').trim();
 }
 
-/* 博主头像：自定义地址优先，否则用管理员账号邮箱走头像源，最后回退默认图 */
+/* 博主昵称：以管理员账号为准，兼容旧数据回退站点标题 */
+function ownerNickname() {
+  const adm = ownerUser();
+  return (adm && (adm.nickname || adm.username)) || opt('title', 'FriendCircle');
+}
+
+/* 顶部头像（访客）：管理员账号自定义头像 → 邮箱头像 → 默认图 */
 function ownerAvatar() {
-  const a = String(opt('avatar', '') || '').trim();
-  if (a && a !== '/assets/img/avatar.svg') return a;
+  const custom = userAvatarUrl(ownerUser());
+  if (custom) return custom;
   const mail = ownerMail();
   if (mail) return mailAvatar(mail);
   return '/assets/img/avatar.svg';
 }
 
-/* 动态卡片头像固定用邮箱头像（不受自定义头像影响） */
+/* 动态卡片头像：账号自定义头像优先，否则用邮箱头像 */
 function siteMailAvatar() {
+  const custom = userAvatarUrl(ownerUser());
+  if (custom) return custom;
   const mail = ownerMail();
   return mail ? mailAvatar(mail) : '/assets/img/avatar.svg';
 }
 
-/* 登录状态下统一用博主邮箱头像；未配置邮箱时回退原头像逻辑 */
-function loginAvatar() {
-  const mail = ownerMail();
-  return mail ? mailAvatar(mail) : ownerAvatar();
+/* 登录状态下：按当前登录账号取自定义头像 → 该账号邮箱头像；未设置时回退顶部默认头像 */
+function loginAvatar(user) {
+  const u = user || ownerUser();
+  const custom = userAvatarUrl(u);
+  if (custom) return custom;
+  const mail = String((u && u.mail) || '').trim();
+  if (mail) return mailAvatar(mail);
+  return ownerAvatar();
 }
 
 module.exports = {
@@ -3762,7 +3802,10 @@ module.exports = {
   friendList,
   avatarSourcePair,
   mailAvatar,
+  userAvatarUrl,
+  accountAvatar,
   ownerMail,
+  ownerNickname,
   ownerAvatar,
   siteMailAvatar,
   loginAvatar
@@ -3775,7 +3818,7 @@ module.exports = {
 const { commentText } = require('./emoji');
 const { send } = require('./http');
 const { csrf } = require('./auth');
-const { mailAvatar, ownerAvatar } = require('./site');
+const { mailAvatar, ownerAvatar, userAvatarUrl } = require('./site');
 const { state } = require('./state');
 const { esc } = require('./utils');
 
@@ -3789,13 +3832,6 @@ function commentsHtml(cid, permalink, total, limit) {
   const all = approvedComments(cid);
   const list = (limit === null || limit === undefined) ? all : all.slice(-limit);
   if (!list.length) return '';
-  const names = {};
-  list.forEach(function (c) {
-    if (c.parent) {
-      const p = state.comments.find(function (x) { return x.coid === c.parent; });
-      if (p) names[c.coid] = p.author;
-    }
-  });
   let html = '<ul class="fc-comments">';
   list.forEach(function (c) {
     const author = esc(c.author);
@@ -3829,7 +3865,7 @@ function commentForm(post, ctx, listAll) {
   const asOwner = !!me;
   const hasInfo = asOwner || !!(ctx.author && ctx.mail);
   const token = csrf();
-  const avatar = asOwner ? (me.mail ? mailAvatar(me.mail) : ownerAvatar()) : (hasInfo ? mailAvatar(ctx.mail) : '');
+  const avatar = asOwner ? (userAvatarUrl(me) || (me.mail ? mailAvatar(me.mail) : ownerAvatar())) : (hasInfo ? mailAvatar(ctx.mail) : '');
   let html = '<form class="fc-inline-form" hidden method="post"'
     + ' data-cid="' + post.cid + '"'
     + ' data-permalink="/post/' + post.cid + '/"'
@@ -3948,10 +3984,52 @@ function cdata(value) {
     .replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
 }
 
-/* 正文中的站内相对地址补全为绝对地址，保证订阅器里图片与链接可用 */
+/* 正文里可能承载站内地址的属性（与线上正文渲染输出一致） */
+const URL_ATTRS = /^(?:src|href|poster|srcset|data-(?:src|href|poster|url|urls|cover|pic|lrc|preview|bg|background|images|api))$/i;
+const BARE_PATH = /^(?:[A-Za-z0-9_.-]+\/)+[^\s]*$/;
+const FILE_EXT = /\.(?:png|jpe?g|gif|webp|svg|ico|avif|mp4|webm|m3u8|mpd|mp3|m4a|ogg|wav|css|js|pdf|txt|lrc|json|xml)(?:[?#]|$)/i;
+
+/* 单个地址补全：绝对地址、协议相对、锚点与内联数据保持原样 */
+function absUrl(value, origin) {
+  const raw = String(value == null ? '' : value);
+  const v = raw.trim();
+  if (!v) return raw;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(v)) return raw;
+  if (v.charAt(0) === '/') return origin + v;
+  const clean = v.replace(/^(?:\.\/|\.\.\/)+/, '');
+  if (BARE_PATH.test(clean) || FILE_EXT.test(clean)) return origin + '/' + clean;
+  return raw;
+}
+
+/* 正文中的站内相对地址补全为绝对地址，保证订阅器里图片、音视频与链接可用 */
 function absoluteUrls(html, origin) {
-  return String(html || '').replace(/(src|href|poster)\s*=\s*(["'])\/(?!\/)/g, function (m, attr, quote) {
-    return attr + '=' + quote + origin + '/';
+  const root = String(origin || '').replace(/\/+$/, '');
+  let out = String(html || '').replace(/([A-Za-z_:][\w:.-]*)\s*=\s*("|')([\s\S]*?)\2/gi, function (m, attr, quote, val) {
+    if (!URL_ATTRS.test(attr)) return m;
+    let next = val;
+    if (/^srcset$/i.test(attr)) {
+      next = val.split(',').map(function (part) {
+        return part.replace(/^(\s*)(\S+)/, function (mm, space, url) {
+          return space + absUrl(url, root);
+        });
+      }).join(',');
+    } else if (/^data-urls$/i.test(attr)) {
+      next = val.split(/(&#10;|\n)/i).map(function (part) {
+        return /^(?:&#10;|\n)$/i.test(part) ? part : absUrl(part, root);
+      }).join('');
+    } else if (/^data-images$/i.test(attr)) {
+      next = val.replace(/(&quot;)([^&]*)\1/g, function (mm, q, url) {
+        return q + absUrl(url, root) + q;
+      });
+    } else {
+      next = absUrl(val, root);
+    }
+    return attr + '=' + quote + next + quote;
+  });
+  /* style 属性或 <style> 中的 CSS url() */
+  return out.replace(/\burl\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, function (m, q, val) {
+    const abs = absUrl(val, root);
+    return abs === val ? m : 'url(' + q + abs + q + ')';
   });
 }
 
@@ -3971,7 +4049,7 @@ function plainText(html) {
 
 function authorOf(post) {
   const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
-  return (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', 'FriendCircle');
+  return (owner && (owner.nickname || owner.username)) || post.author || opt('title', 'FriendCircle');
 }
 
 function feedXml(origin, posts) {
@@ -4001,7 +4079,7 @@ function feedXml(origin, posts) {
     + '<channel>'
     + '<title>' + esc(opt('title', 'FriendCircle')) + '</title>'
     + '<link>' + esc(root + '/') + '</link>'
-    + '<description>' + esc(opt('description', '')) + '</description>'
+    + '<description>' + esc(opt('description', '') || opt('signature', '')) + '</description>'
     + '<language>zh-CN</language>'
     + '<atom:link href="' + esc(root + '/feed.xml') + '" rel="self" type="application/rss+xml"/>'
     + '<lastBuildDate>' + lastBuild + '</lastBuildDate>'
@@ -4388,7 +4466,7 @@ const { extractPlayers, images, linkBlank, mediaParse, momentText } = require('.
 const renderCache = require('../renderCache');
 const { extractLinks, linkCardHtml, linkCardsHtml, linkKey } = require('../linkPreview');
 const postAccess = require('../postAccess');
-const { mailAvatar, opt, siteMailAvatar } = require('../site');
+const { mailAvatar, opt, siteMailAvatar, userAvatarUrl } = require('../site');
 const { state } = require('../state');
 const { esc, fmtDate } = require('../utils');
 
@@ -4471,9 +4549,9 @@ function cardHtml(post, detail, ctx) {
   const total = approvedComments(post.cid).length;
   const permalink = '/post/' + post.cid + '/';
   const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
-  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', '小羽');
+  const author = (owner && (owner.nickname || owner.username)) || post.author || opt('title', 'FriendCircle');
   const authorUrl = '/author/' + encodeURIComponent(author);
-  const avatar = (owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar();
+  const avatar = userAvatarUrl(owner) || ((owner && owner.mail) ? mailAvatar(owner.mail) : siteMailAvatar());
   const location = post.location || '';
 
   let html = '<article class="fc-card" data-cid="' + post.cid + '">';
@@ -7319,9 +7397,7 @@ function handleInstall(req, res) {
     }
 
     state.site.title = title;
-    state.site.nickname = nickname;
     state.site.mail = mail;
-    state.site.avatar = '';
     state.site.signature = (body.get('signature') || '').trim() || '这家伙很懒，什么都没有留下。';
     state.site.description = state.site.signature;
     const adminUser = {
@@ -7807,7 +7883,10 @@ function serveStatic(req, res, pathname) {
   if (!rel) return false;
 
   const file = path.normalize(path.join(PUBLIC, rel));
-  if (file.indexOf(PUBLIC) !== 0) { send(res, 403, 'Forbidden'); return true; }
+  const relFile = path.relative(PUBLIC, file);
+  if (!relFile || relFile === '..' || relFile.startsWith('..' + path.sep) || path.isAbsolute(relFile)) {
+    send(res, 403, 'Forbidden'); return true;
+  }
   fs.readFile(file, function (err, buf) {
     if (err) { send(res, 404, 'Not Found'); return; }
     const ext = path.extname(file).toLowerCase();
@@ -7875,7 +7954,6 @@ module.exports = {
 'use strict';
 
 const os = require('node:os');
-const path = require('node:path');
 const { canManagePost, commentBack, csrfInput, isSuper } = require('../../auth');
 const { biliCookie } = require('../../bili');
 const { BUILD, PORT } = require('../../config');
@@ -7886,20 +7964,21 @@ const { getStorage, getStorageNote, getStorageReady, storageFromEnv } = require(
 const { esc, fmtDate } = require('../../utils');
 const { adminShell } = require('./shell');
 
-/* 编辑器音乐按钮：直接插入 [Music url="" title="" author="" pic=""] 短代码。
-   选中文本时填入 url；url 由渲染层判断是 Meting 链接还是普通音频地址。 */
-const MUSIC_TEMPLATE = '[Music url="" title="" author="" pic=""]';
-const MUSIC_CURSOR = MUSIC_TEMPLATE.indexOf('url="') + 'url="'.length;
+/* 编辑器音乐按钮：下拉选择两种插入格式，均对应 src/media.js 已支持的 [Music] 短代码。
+   选中文本时按格式自动填入地址或平台标识；url 由渲染层判断是 Meting 链接还是普通音频地址。 */
 const MUSIC_INSERT_JS = `
-function insertMusicShortcode() {
+function insertMusic(k) {
   var s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
   var sel = v.slice(s, e).trim();
-  if (sel && (/^https?:\\/\\//i.test(sel) || /^(netease|tencent|kuwo|baidu|xiami)[\\/:]/i.test(sel))) {
-    var tpl = '[Music url="' + sel.replace(/"/g, '%22') + '" title="" author="" pic=""]';
-    insert(tpl);
+  var usable = /^https?:\\/\\//i.test(sel) || /^(netease|tencent|kuwo|baidu|xiami)[\\/:]/i.test(sel);
+  if (k === 'meting') {
+    var mid = usable ? sel.replace(/"/g, '%22') : '';
+    insert('[Music]' + mid + '[/Music]', 7 + mid.length);
     return;
   }
-  insert(${JSON.stringify(MUSIC_TEMPLATE)}, ${MUSIC_CURSOR});
+  if (usable) { insert('[Music url="' + sel.replace(/"/g, '%22') + '" title="" author="" pic=""]'); return; }
+  var tpl = '[Music url="" title="" author="" pic=""]';
+  insert(tpl, tpl.indexOf('url="') + 5);
 }
 `;
 
@@ -8158,7 +8237,8 @@ function runtimeInfoCard() {
 
   const rows = [];
   rows.push(['应用版本', BUILD]);
-  rows.push(['运行模式', path.basename(__dirname) === 'dist' ? '打包单文件（dist）' : '源码模式']);
+  /* 打包器把所有模块内联进同一 IIFE，__modules 只在 dist/server.js 中存在，与部署目录名无关 */
+  rows.push(['运行模式', typeof __modules !== 'undefined' ? '打包单文件' : '源码模式']);
   rows.push(['Node.js', process.version]);
   rows.push(['操作系统', (sysNames[process.platform] || process.platform) + ' ' + process.arch]);
   rows.push(['CPU', (cpus && cpus.length ? cpus.length + ' 核' : '未知')
@@ -8208,16 +8288,28 @@ function adminSettingsPage(error, ok, user) {
   if (ok) html += '<div class="msg ok">' + esc(ok === true ? '设置已保存。' : ok) + '</div>';
   html += '<div class="card"><h2>站点设置</h2><form method="post" action="/admin/settings">'
     + csrfInput()
-    + '<label>站点 LOGO 地址<input type="text" name="logo" value="' + esc(opt('logo', '')) + '" placeholder="留空则使用默认图标，支持 PNG / SVG / WebP 等图片地址"></label>'
-    + '<div class="row"><label>站点标题<input type="text" name="title" value="' + esc(opt('title', '')) + '"></label>'
-    + '<label>默认显示昵称<input type="text" name="nickname" value="' + esc(opt('nickname', '')) + '"></label></div>'
-    + '<label>个性签名<input type="text" name="signature" value="' + esc(opt('signature', '')) + '"></label>'
+    + '<label>背景音乐（每行：地址|歌名）<textarea name="bgm">' + esc(opt('bgm', '')) + '</textarea></label>'
+    + '<label>友情链接（每行：名称|地址|头像）<textarea name="friends">' + esc(opt('friends', '')) + '</textarea></label>'
+    + '<label>RSS 订阅入口<select name="rssEnabled">' + onOff('rssEnabled', '0') + '</select></label>'
     + '<div class="row"><label>封面地址（图片或视频）<input type="text" name="cover" value="' + esc(opt('cover', '')) + '"></label>'
     + '<label>封面类型<select name="coverType">'
     + ['auto', 'image', 'video'].map(function (v) {
       return '<option value="' + v + '"' + (opt('coverType', 'auto') === v ? ' selected' : '') + '>' + ({ auto: '自动识别', image: '图片', video: '视频' })[v] + '</option>';
     }).join('') + '</select></label></div>'
-    + '<div class="row"><label>顶部头像地址<input type="text" name="avatar" value="' + esc(opt('avatar', '')) + '" placeholder="留空则按账号邮箱显示 Gravatar"></label>'
+    + '<div class="row"><label>顶部显示方式<select name="profileMode">'
+    + '<option value="admin"' + (opt('profileMode', 'admin') !== 'site' ? ' selected' : '') + '>管理员头像/昵称</option>'
+    + '<option value="site"' + (opt('profileMode', 'admin') === 'site' ? ' selected' : '') + '>站点 LOGO/标题</option>'
+    + '</select></label>'
+    + '<label>站点 LOGO 地址<input type="text" name="logo" value="' + esc(opt('logo', '')) + '" placeholder="留空则使用默认图标，支持 PNG / SVG / WebP 等图片地址"></label></div>'
+    + '<div class="row"><label>站点标题<input type="text" name="title" value="' + esc(opt('title', '')) + '"></label>'
+    + '<label>个性签名<input type="text" name="signature" value="' + esc(opt('signature', '')) + '"></label></div>'
+    + '<div class="row"><label>首页评论显示条数<input type="text" name="inlineComments" value="' + esc(opt('inlineComments', 5)) + '"></label>'
+    + '<label>评论审核<select name="commentReview"><option value="1"' + (opt('commentReview', '1') === '1' ? ' selected' : '') + '>开启（游客评论需审核）</option><option value="0"' + (opt('commentReview', '1') === '0' ? ' selected' : '') + '>关闭（直接显示）</option></select></label>'
+    + '<label>开放注册<select name="registerEnabled"><option value="1"' + (opt('registerEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('registerEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label></div>'
+    + '<div class="row"><label>暗色模式<select name="darkMode">'
+    + ['auto', 'light', 'dark'].map(function (v) {
+      return '<option value="' + v + '"' + (opt('darkMode', 'auto') === v ? ' selected' : '') + '>' + ({ auto: '跟随系统', light: '仅亮色', dark: '仅暗色' })[v] + '</option>';
+    }).join('') + '</select></label>'
     + '<label>Gravatar 镜像<select name="avatarSource">'
     + [
       ['gravatar', 'Gravatar 官方'],
@@ -8233,23 +8325,13 @@ function adminSettingsPage(error, ok, user) {
     ].map(function (pair) {
       return '<option value="' + pair[0] + '"' + (opt('avatarSource', 'gravatar') === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
     }).join('') + '</select></label></div>'
-    + '<div class="row"><label>暗色模式<select name="darkMode">'
-    + ['auto', 'light', 'dark'].map(function (v) {
-      return '<option value="' + v + '"' + (opt('darkMode', 'auto') === v ? ' selected' : '') + '>' + ({ auto: '跟随系统', light: '仅亮色', dark: '仅暗色' })[v] + '</option>';
-    }).join('') + '</select></label>'
-    + '<label>首页评论显示条数<input type="text" name="inlineComments" value="' + esc(opt('inlineComments', 5)) + '"></label>'
-    + '<label>评论审核<select name="commentReview"><option value="1"' + (opt('commentReview', '1') === '1' ? ' selected' : '') + '>开启（游客评论需审核）</option><option value="0"' + (opt('commentReview', '1') === '0' ? ' selected' : '') + '>关闭（直接显示）</option></select></label>'
-    + '<label>开放注册<select name="registerEnabled"><option value="1"' + (opt('registerEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('registerEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label></div>'
-    + '<label>背景音乐（每行：地址|歌名）<textarea name="bgm">' + esc(opt('bgm', '')) + '</textarea></label>'
-    + '<label>友情链接（每行：名称|地址|头像）<textarea name="friends">' + esc(opt('friends', '')) + '</textarea></label>'
     + '<div class="row"><label>访问统计<select name="counterEnabled"><option value="1"' + (opt('counterEnabled', '0') === '1' ? ' selected' : '') + '>开启</option><option value="0"' + (opt('counterEnabled', '0') === '0' ? ' selected' : '') + '>关闭</option></select></label>'
     + '<label>统计位置<select name="counterPosition">'
     + ['bottom-right', 'bottom-left', 'top-right', 'top-left'].map(function (v) {
       return '<option value="' + v + '"' + (opt('counterPosition', 'bottom-right') === v ? ' selected' : '') + '>' + v + '</option>';
     }).join('') + '</select></label>'
     + '<label>自动刷新（秒，0 关闭）<input type="text" name="counterRefresh" value="' + esc(opt('counterRefresh', 0)) + '"></label></div>'
-    + '<div class="row"><label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
-    + '<label>RSS 订阅入口<select name="rssEnabled">' + onOff('rssEnabled', '0') + '</select></label></div>'
+    + '<label>登录页背景图片（URL，留空则不加载）<input type="text" name="loginBg" value="' + esc(opt('loginBg', '')) + '" placeholder="/assets/img/background-image.webp 或 https://..."></label>'
     + '<button class="btn" type="submit">保存站点设置</button></form></div>';
 
   const libSource = normalizeSource(opt('libSource', 'jsdelivr'));
@@ -8332,7 +8414,8 @@ function adminAccountPage(error, ok, user) {
     + '<form method="post" action="/admin/profile">'
     + csrfInput()
     + '<div class="row"><label>昵称<input type="text" name="nickname" value="' + esc(user.nickname || '') + '" required></label>'
-    + '<label>邮箱<input type="email" name="mail" value="' + esc(user.mail || '') + '" placeholder="用于 Gravatar 头像"></label></div>'
+    + '<label>邮箱<input type="email" name="mail" value="' + esc(user.mail || '') + '" placeholder="未设置自定义头像时用于 Gravatar 头像"></label></div>'
+    + '<label>自定义头像地址<input type="text" name="avatar" value="' + esc(user.avatar || '') + '" placeholder="站内路径（如 /assets/img/...）或 http(s) 图片地址；留空则按邮箱使用 Gravatar"></label>'
     + '<button class="btn" type="submit">保存资料</button></form></div>';
   html += '<div class="card"><h2>修改密码</h2>'
     + '<form method="post" action="/admin/password">'
@@ -8387,7 +8470,11 @@ function adminEditor(post, error, user) {
     + '<button type="button" data-md="table" title="表格"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></button>'
     + '<button type="button" data-md="hr" title="分割线"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="12" x2="20" y2="12"/></svg></button>'
     + '<span class="md-sep"></span>'
-    + '<button type="button" data-md="music" title="插入音乐（音频直链或 Meting）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></button>'
+    + '<span class="md-drop"><button type="button" data-md="music" title="插入音乐（选择格式）" aria-haspopup="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><svg class="md-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button>'
+    + '<div class="md-menu" id="fcMdMusicMenu" style="left:auto;right:0;min-width:200px">'
+    + '<button type="button" data-music="url">音频直链 / 自动识别</button>'
+    + '<button type="button" data-music="meting">Meting 平台链接</button>'
+    + '</div></span>'
     + '<button type="button" data-md="video" title="插入视频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></svg></button>'
     + '<span class="md-sep"></span>'
     + '<span class="md-drop"><button type="button" data-md="emoji" title="插入表情" aria-haspopup="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></button>'
@@ -8410,7 +8497,7 @@ function adminEditor(post, error, user) {
     + (isNew ? '' : '<label><span><input type="checkbox" name="clearEnc" value="1"> 清除已设置的密码</span></label>')
     + '<button class="btn" type="submit">保存</button> <a class="btn gray" href="/admin/posts">返回</a>'
     + '</form></div>'
-    + '<script>(function(){var ta=document.getElementById("fcMdText"),bar=document.querySelector(".md-bar"),menu=document.getElementById("fcMdHeadingMenu"),emoji=document.getElementById("fcMdEmojiMenu");if(!ta||!bar)return;'
+    + '<script>(function(){var ta=document.getElementById("fcMdText"),bar=document.querySelector(".md-bar"),menu=document.getElementById("fcMdHeadingMenu"),emoji=document.getElementById("fcMdEmojiMenu"),music=document.getElementById("fcMdMusicMenu");if(!ta||!bar)return;'
     + 'function surround(a,b,ph){var s=ta.selectionStart,e=ta.selectionEnd,v=ta.value,sel=v.slice(s,e)||ph;ta.value=v.slice(0,s)+a+sel+b+v.slice(e);ta.focus();ta.selectionStart=s+a.length;ta.selectionEnd=s+a.length+sel.length;rec();}'
     + 'function each(pre){var s=ta.selectionStart,e=ta.selectionEnd,v=ta.value;var ls=v.lastIndexOf("\\n",s-1)+1,le=v.indexOf("\\n",e);if(le<0)le=v.length;var block=v.slice(ls,le).split("\\n").map(function(l){return pre+l;}).join("\\n");ta.value=v.slice(0,ls)+block+v.slice(le);ta.focus();ta.selectionStart=ls+pre.length;ta.selectionEnd=ls+block.length;rec();}'
     + 'function link(img){var s=ta.selectionStart,e=ta.selectionEnd,v=ta.value,sel=v.slice(s,e)||(img?"图片描述":"链接文字");var t=(img?"![":"[")+sel+"]()";ta.value=v.slice(0,s)+t+v.slice(e);ta.focus();var p=s+t.length-1;ta.selectionStart=p;ta.selectionEnd=p;rec();}'
@@ -8421,20 +8508,22 @@ function adminEditor(post, error, user) {
     + 'function undo(){rec();if(hi>0){hi-=1;applyHistory(hist[hi]);}}'
     + 'function redo(){if(hi<hist.length-1){hi+=1;applyHistory(hist[hi]);}}'
     + 'ta.addEventListener("input",rec);'
-    + 'function closeMenu(){if(menu)menu.classList.remove("open");if(emoji)emoji.classList.remove("open");}'
+    + 'function closeMenu(){if(menu)menu.classList.remove("open");if(emoji)emoji.classList.remove("open");if(music)music.classList.remove("open");}'
     + MUSIC_INSERT_JS
     + 'var owoLoaded=false,owoLoading=false;'
     + 'function owoRender(d){var gs=Object.keys(d).filter(function(n){var g=d[n];return g&&Array.isArray(g.container)&&g.container.length;});if(!gs.length){emoji.innerHTML="<div class=\\"md-owo-msg\\">暂无表情</div>";return;}var tabs="",pages="";gs.forEach(function(n,i){tabs+="<button type=\\"button\\" class=\\"md-owo-tab"+(i?"":" active")+"\\" data-idx=\\""+i+"\\">"+n.replace(/[<>&"]/g,"")+"</button>";pages+="<div class=\\"md-owo-page"+(i?"":" active")+"\\" data-idx=\\""+i+"\\">"+d[n].container.map(function(it){if(!it||!it.text||!it.icon)return "";return "<button type=\\"button\\" class=\\"md-owo-item\\" data-text=\\""+String(it.text).replace(/"/g,"&quot;")+"\\" data-raw=\\""+(d[n].type!=="image"?"1":"0")+"\\">"+it.icon+"</button>";}).join("")+"</div>";});emoji.innerHTML=(gs.length>1?"<div class=\\"md-owo-tabs\\">"+tabs+"</div>":"")+"<div class=\\"md-owo-pages\\">"+pages+"</div>";}'
     + 'function owoLoad(){if(owoLoaded||owoLoading)return;owoLoading=true;emoji.innerHTML="<div class=\\"md-owo-msg\\">加载中…</div>";fetch("/OwO.json",{credentials:"same-origin"}).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){owoLoaded=true;owoLoading=false;owoRender(d);}).catch(function(){owoLoading=false;emoji.innerHTML="<div class=\\"md-owo-msg\\">表情加载失败，请重试</div>";});}'
     + 'bar.addEventListener("click",function(ev){'
+    + 'var mb=ev.target.closest("button[data-music]");if(mb){ev.preventDefault();closeMenu();insertMusic(mb.getAttribute("data-music"));return;}'
     + 'var ob=ev.target.closest(".md-owo-item");if(ob){ev.preventDefault();var raw=ob.getAttribute("data-raw")==="1",t=ob.getAttribute("data-text")||"";insert(raw?t:"{:"+t+":}");return;}'
     + 'var tb=ev.target.closest(".md-owo-tab");if(tb){ev.preventDefault();var ix=tb.getAttribute("data-idx");emoji.querySelectorAll(".md-owo-tab").forEach(function(x){x.classList.toggle("active",x.getAttribute("data-idx")===ix);});emoji.querySelectorAll(".md-owo-page").forEach(function(x){x.classList.toggle("active",x.getAttribute("data-idx")===ix);});return;}'
     + 'var hb=ev.target.closest("button[data-h]");if(hb){ev.preventDefault();each("######".slice(0,Number(hb.getAttribute("data-h")))+" ");closeMenu();return;}'
     + 'var b=ev.target.closest("button[data-md]");if(!b)return;ev.preventDefault();var k=b.getAttribute("data-md");'
     + 'if(k==="h"){var o1=menu&&menu.classList.contains("open");closeMenu();if(menu&&!o1)menu.classList.add("open");return;}'
-    + 'if(k==="emoji"){var o2=emoji&&emoji.classList.contains("open");closeMenu();if(emoji&&!o2){emoji.classList.add("open");owoLoad();}return;}closeMenu();'
-    + 'switch(k){case "undo":undo();break;case "redo":redo();break;case "bold":surround("**","**","粗体");break;case "italic":surround("*","*","斜体");break;case "underline":surround("<u>","</u>","下划线");break;case "strike":surround("~~","~~","删除线");break;case "code":surround("`","`","代码");break;case "quote":each("> ");break;case "ul":each("- ");break;case "ol":each("1. ");break;case "task":each("- [ ] ");break;case "codeblock":insert("```\\n\\n```",4);break;case "table":insert("\\n| 列1 | 列2 |\\n| --- | --- |\\n| 内容 | 内容 |\\n");break;case "hr":insert("\\n---\\n");break;case "link":link(false);break;case "image":link(true);break;case "music":insertMusicShortcode();break;case "video":insert("[play]\\n\\n[/play]",7);break;}});'
-    + 'document.addEventListener("click",function(ev){if(menu&&!bar.contains(ev.target))closeMenu();});'
+    + 'if(k==="emoji"){var o2=emoji&&emoji.classList.contains("open");closeMenu();if(emoji&&!o2){emoji.classList.add("open");owoLoad();}return;}'
+    + 'if(k==="music"){var o3=music&&music.classList.contains("open");closeMenu();if(music&&!o3)music.classList.add("open");return;}closeMenu();'
+    + 'switch(k){case "undo":undo();break;case "redo":redo();break;case "bold":surround("**","**","粗体");break;case "italic":surround("*","*","斜体");break;case "underline":surround("<u>","</u>","下划线");break;case "strike":surround("~~","~~","删除线");break;case "code":surround("`","`","代码");break;case "quote":each("> ");break;case "ul":each("- ");break;case "ol":each("1. ");break;case "task":each("- [ ] ");break;case "codeblock":insert("```\\n\\n```",4);break;case "table":insert("\\n| 列1 | 列2 |\\n| --- | --- |\\n| 内容 | 内容 |\\n");break;case "hr":insert("\\n---\\n");break;case "link":link(false);break;case "image":link(true);break;case "music":insertMusic("url");break;case "video":insert("[play]\\n\\n[/play]",7);break;}});'
+    + 'document.addEventListener("click",function(ev){if(!bar.contains(ev.target))closeMenu();});'
     + '})();</script>';
   const collectParse = JSON.stringify(String(opt('collectParse', '') || '')).replace(/</g, '\\u003c');
   html += '<script>(function(){'
@@ -8623,10 +8712,9 @@ module.exports = {
 "src/views/shell.js": function (module, exports, require) {
 'use strict';
 
-const { isAdmin } = require('../auth');
 const { APP_VER, STYLE_VER } = require('../config');
 const { libUrl, libUrls } = require('../libCdn');
-const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, siteLogo } = require('../site');
+const { avatarSourcePair, bgmSongs, friendList, loginAvatar, opt, ownerAvatar, ownerNickname, siteLogo } = require('../site');
 const { counterStats } = require('../stats');
 const { esc, md5 } = require('../utils');
 
@@ -8635,7 +8723,7 @@ function musicNoteSvg(cls) {
   return '<svg' + (cls ? ' class="' + cls + '"' : '') + ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>';
 }
 
-function coverHtml(isAdmin) {
+function coverHtml(me) {
   const cover = opt('cover', '/assets/img/cover.jpg');
   const type = opt('coverType', 'auto');
   const video = type === 'video' || (type !== 'image' && /\.(mp4|webm|ogv|mov|m4v)$/i.test(cover));
@@ -8672,17 +8760,28 @@ function coverHtml(isAdmin) {
   }
   html += '</div>';
 
-  const nick = opt('nickname', opt('title', 'FriendCircle'));
-  const avSrc = avatarSourcePair();
-  const topAvatar = isAdmin ? loginAvatar() : ownerAvatar();
-  html += '<div class="fc-profile"><div class="fc-profile-row"'
-    + ' data-default-name="' + esc(nick) + '"'
-    + ' data-default-avatar="' + esc(topAvatar) + '"'
-    + ' data-avatar-pre="' + esc(avSrc[0]) + '"'
-    + ' data-avatar-suf="' + esc(avSrc[1]) + '">'
-    + '<h4>' + esc(nick) + '</h4>'
-    + '<a href="/admin"><img src="' + esc(topAvatar) + '" alt="' + esc(nick) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
-    + '</div>';
+  const meObj = me && typeof me === 'object' ? me : null;
+  if (opt('profileMode', 'admin') === 'site') {
+    const siteTitle = opt('title', 'FriendCircle');
+    html += '<div class="fc-profile"><div class="fc-profile-row" data-site-profile="1"'
+      + (me ? ' data-login-mail="1"' : '')
+      + '><h4>' + esc(siteTitle) + '</h4>'
+      + '<a href="/"><img src="' + esc(siteLogo()) + '" alt="' + esc(siteTitle) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
+      + '</div>';
+  } else {
+    const nick = meObj ? (meObj.nickname || meObj.username || ownerNickname()) : ownerNickname();
+    const avSrc = avatarSourcePair();
+    const topAvatar = meObj ? loginAvatar(meObj) : ownerAvatar();
+    html += '<div class="fc-profile"><div class="fc-profile-row"'
+      + ' data-default-name="' + esc(nick) + '"'
+      + ' data-default-avatar="' + esc(topAvatar) + '"'
+      + (me ? ' data-login-mail="1" data-login-avatar="' + esc(topAvatar) + '"' : '')
+      + ' data-avatar-pre="' + esc(avSrc[0]) + '"'
+      + ' data-avatar-suf="' + esc(avSrc[1]) + '">'
+      + '<h4>' + esc(nick) + '</h4>'
+      + '<a href="/admin"><img src="' + esc(topAvatar) + '" alt="' + esc(nick) + '" onerror="this.onerror=null;this.src=\'/assets/img/avatar.svg\';"></a>'
+      + '</div>';
+  }
   const signature = opt('signature', '');
   if (signature) html += '<div class="fc-signature"><p>' + esc(signature) + '</p></div>';
   html += '</div>';
@@ -8764,7 +8863,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('prismToolbar')) + '"></script>\n'
     + '<script src="' + esc(libUrl('prismCopy')) + '"></script>\n'
     + '</head>\n<body>\n<div class="centent">\n<main class="fc-page">\n'
-    + coverHtml(!!opts.admin)
+    + coverHtml(opts.user)
     + (opts.body || '')
     + '</main>\n</div>\n'
     + counterBar()
@@ -8775,7 +8874,7 @@ function shell(opts) {
     + '<svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>'
     + '<svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>'
     + '</button>'
-    + (opts.admin ? '' : '<button class="fc-float-btn" id="fc-forget" type="button" aria-label="清除你的个人信息" title="清除你的个人信息" data-forget-url="/forget.php" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="8.5" cy="7" r="4" /><line x1="18" y1="8" x2="23" y2="13" /><line x1="23" y1="8" x2="18" y2="13" /></svg></button>')
+    + (opts.user ? '' : '<button class="fc-float-btn" id="fc-forget" type="button" aria-label="清除你的个人信息" title="清除你的个人信息" data-forget-url="/forget.php" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="8.5" cy="7" r="4" /><line x1="18" y1="8" x2="23" y2="13" /><line x1="23" y1="8" x2="18" y2="13" /></svg></button>')
     + '</div>\n'
     + flinkModal()
     + '<div class="fc-search-modal" id="fc-search-modal"><form class="fc-search-bar" method="get" action="/">'
@@ -8789,7 +8888,7 @@ function shell(opts) {
     + '<script src="' + esc(libUrl('md5')) + '"></script>\n'
     + '<script>window.FC_LIB_URLS=' + JSON.stringify(libUrls()).replace(/</g, '\\u003c') + ';</script>\n'
     + '<script src="/app.min.js?v=' + APP_VER + '"></script>\n'
-    + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}if(typeof window.loadMeting==="function")window.loadMeting();if(typeof window.initVideoCollectors==="function")window.initVideoCollectors();if(Array.isArray(window.fcPjaxReloadLines))window.fcPjaxReloadLines.forEach(function(s){try{new Function(s)();}catch(err){}});}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
+    + '<script>(function(){if(!window.fetch)return;document.addEventListener("submit",function(e){var f=e.target;if(!f||!f.classList||!f.classList.contains("fc-unlock-form"))return;e.preventDefault();var btn=f.querySelector("button[type=submit]"),old=btn?btn.textContent:"";if(btn){btn.disabled=true;btn.textContent="解锁中...";}var prev=f.parentNode.querySelector(".fc-unlock-error");if(prev)prev.remove();var data=new URLSearchParams(new FormData(f));data.set("ajax","1");function fail(msg){var d=document.createElement("div");d.className="fc-unlock-error";d.textContent=msg||"解锁失败，请重试";f.parentNode.insertBefore(d,f);if(btn){btn.disabled=false;btn.textContent=old;}}fetch(f.action,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/x-www-form-urlencoded","X-Requested-With":"XMLHttpRequest"},body:data.toString()}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j};});}).then(function(res){if(!res.ok||!res.j||!res.j.ok){fail(res.j&&res.j.error);return;}var back=res.j.back||"/";fetch(back,{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(html){var doc=new DOMParser().parseFromString(html,"text/html"),cur=document.querySelector(".fc-page"),next=doc.querySelector(".fc-page");if(!cur||!next){location.href=back;return;}Array.prototype.slice.call(cur.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))c.remove();});Array.prototype.slice.call(next.children).forEach(function(c){if(!c.classList.contains("fc-header")&&!c.classList.contains("fc-profile"))cur.appendChild(document.adoptNode(c));});if(typeof window.fcInitPage==="function")window.fcInitPage();if(window.Prism){var p=document.querySelector(".fc-page");p&&Prism.highlightAllUnder(p);}}).catch(function(){location.href=back;});}).catch(function(){fail("网络错误，请重试");});});})();</script>\n'
     + '</body>\n</html>';
 }
 
@@ -8802,7 +8901,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../auth":"src/auth.js","../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

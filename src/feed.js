@@ -34,10 +34,52 @@ function cdata(value) {
     .replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
 }
 
-/* 正文中的站内相对地址补全为绝对地址，保证订阅器里图片与链接可用 */
+/* 正文里可能承载站内地址的属性（与线上正文渲染输出一致） */
+const URL_ATTRS = /^(?:src|href|poster|srcset|data-(?:src|href|poster|url|urls|cover|pic|lrc|preview|bg|background|images|api))$/i;
+const BARE_PATH = /^(?:[A-Za-z0-9_.-]+\/)+[^\s]*$/;
+const FILE_EXT = /\.(?:png|jpe?g|gif|webp|svg|ico|avif|mp4|webm|m3u8|mpd|mp3|m4a|ogg|wav|css|js|pdf|txt|lrc|json|xml)(?:[?#]|$)/i;
+
+/* 单个地址补全：绝对地址、协议相对、锚点与内联数据保持原样 */
+function absUrl(value, origin) {
+  const raw = String(value == null ? '' : value);
+  const v = raw.trim();
+  if (!v) return raw;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(v)) return raw;
+  if (v.charAt(0) === '/') return origin + v;
+  const clean = v.replace(/^(?:\.\/|\.\.\/)+/, '');
+  if (BARE_PATH.test(clean) || FILE_EXT.test(clean)) return origin + '/' + clean;
+  return raw;
+}
+
+/* 正文中的站内相对地址补全为绝对地址，保证订阅器里图片、音视频与链接可用 */
 function absoluteUrls(html, origin) {
-  return String(html || '').replace(/(src|href|poster)\s*=\s*(["'])\/(?!\/)/g, function (m, attr, quote) {
-    return attr + '=' + quote + origin + '/';
+  const root = String(origin || '').replace(/\/+$/, '');
+  let out = String(html || '').replace(/([A-Za-z_:][\w:.-]*)\s*=\s*("|')([\s\S]*?)\2/gi, function (m, attr, quote, val) {
+    if (!URL_ATTRS.test(attr)) return m;
+    let next = val;
+    if (/^srcset$/i.test(attr)) {
+      next = val.split(',').map(function (part) {
+        return part.replace(/^(\s*)(\S+)/, function (mm, space, url) {
+          return space + absUrl(url, root);
+        });
+      }).join(',');
+    } else if (/^data-urls$/i.test(attr)) {
+      next = val.split(/(&#10;|\n)/i).map(function (part) {
+        return /^(?:&#10;|\n)$/i.test(part) ? part : absUrl(part, root);
+      }).join('');
+    } else if (/^data-images$/i.test(attr)) {
+      next = val.replace(/(&quot;)([^&]*)\1/g, function (mm, q, url) {
+        return q + absUrl(url, root) + q;
+      });
+    } else {
+      next = absUrl(val, root);
+    }
+    return attr + '=' + quote + next + quote;
+  });
+  /* style 属性或 <style> 中的 CSS url() */
+  return out.replace(/\burl\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, function (m, q, val) {
+    const abs = absUrl(val, root);
+    return abs === val ? m : 'url(' + q + abs + q + ')';
   });
 }
 
@@ -57,7 +99,7 @@ function plainText(html) {
 
 function authorOf(post) {
   const owner = state.users.find(function (u) { return Number(u.uid) === Number(post.uid); });
-  return (owner && (owner.nickname || owner.username)) || post.author || opt('nickname', 'FriendCircle');
+  return (owner && (owner.nickname || owner.username)) || post.author || opt('title', 'FriendCircle');
 }
 
 function feedXml(origin, posts) {
@@ -87,7 +129,7 @@ function feedXml(origin, posts) {
     + '<channel>'
     + '<title>' + esc(opt('title', 'FriendCircle')) + '</title>'
     + '<link>' + esc(root + '/') + '</link>'
-    + '<description>' + esc(opt('description', '')) + '</description>'
+    + '<description>' + esc(opt('description', '') || opt('signature', '')) + '</description>'
     + '<language>zh-CN</language>'
     + '<atom:link href="' + esc(root + '/feed.xml') + '" rel="self" type="application/rss+xml"/>'
     + '<lastBuildDate>' + lastBuild + '</lastBuildDate>'

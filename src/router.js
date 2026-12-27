@@ -23,7 +23,7 @@ const rateLimit = require('./rateLimit');
 const { handleInstall } = require('./routes/install');
 const { handleToolParse } = require('./routes/tools');
 const { fetchLinkMeta } = require('./linkPreview');
-const { mailAvatar, opt, ownerAvatar } = require('./site');
+const { mailAvatar, opt, ownerAvatar, userAvatarUrl } = require('./site');
 const session = require('./session');
 const { makeAdmin, saveState, state, verifyAdmin } = require('./state');
 const { isRemoteBootFailed } = require('./storage');
@@ -482,6 +482,7 @@ async function handleRequestInner(req, res) {
         }
         const nickname = (body.get('nickname') || '').trim();
         const mail = (body.get('mail') || '').trim();
+        const avatar = (body.get('avatar') || '').trim();
         if (!nickname) { htmlSend(res, adminAccountPage('昵称不能为空', '', me)); return; }
         if (nameTaken(nickname, me.uid)) { htmlSend(res, adminAccountPage('该昵称已被其他账号使用', '', me)); return; }
         if (mail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) {
@@ -489,9 +490,14 @@ async function handleRequestInner(req, res) {
           return;
         }
         if (mailTaken(mail, me.uid)) { htmlSend(res, adminAccountPage('该邮箱已被其他账号使用', '', me)); return; }
+        if (avatar && !userAvatarUrl({ avatar: avatar })) {
+          htmlSend(res, adminAccountPage('自定义头像地址需为站内路径或 http(s) 图片地址', '', me));
+          return;
+        }
         const oldMail = me.mail;
         me.nickname = nickname;
         me.mail = mail;
+        me.avatar = avatar;
         syncUserContent(state, me, nickname, mail, [oldMail]);
         saveState();
         redirect(res, '/admin/account?ok=1');
@@ -726,21 +732,15 @@ async function handleRequestInner(req, res) {
         if (!safeEqual(body.get('csrf') || '', csrf())) { redirect(res, '/admin/settings'); return; }
         /* 分容器提交：只更新当前表单实际包含的字段，避免互相覆盖 */
         const has = function (k) { return body.has(k); };
-        const oldNickname = opt('nickname', '');
-        ['title', 'nickname', 'signature', 'cover', 'avatar', 'logo', 'bgm', 'friends'].forEach(function (k) {
+        ['title', 'signature', 'cover', 'logo', 'bgm', 'friends'].forEach(function (k) {
           if (has(k)) state.site[k] = String(body.get(k) || '').trim();
         });
+        /* 订阅源频道描述跟随后台个性签名 */
+        if (has('signature')) state.site.description = state.site.signature;
+        if (has('profileMode')) state.site.profileMode = body.get('profileMode') === 'site' ? 'site' : 'admin';
         if (has('avatarSource')) {
           const src = String(body.get('avatarSource') || '').trim();
           state.site.avatarSource = ['gravatar', 'cravatar', 'weavatar', 'loli', 'lty', 'gravatarCn', 'sep', 'zeruns', 'qbox', 'helingqi'].indexOf(src) !== -1 ? src : 'gravatar';
-        }
-        /* 管理员账号昵称与站点昵称保持一致（未单独改过账号昵称时） */
-        if (has('nickname')) {
-          const adm = state.users.find(function (x) { return x.role === 'admin'; });
-          if (adm && adm.nickname === oldNickname && state.site.nickname && state.site.nickname !== oldNickname) {
-            adm.nickname = state.site.nickname;
-            syncUserContent(state, adm, adm.nickname);
-          }
         }
         if (has('coverType')) {
           state.site.coverType = ['auto', 'image', 'video'].indexOf(body.get('coverType')) !== -1 ? body.get('coverType') : 'auto';
@@ -799,7 +799,7 @@ async function handleRequestInner(req, res) {
         const newMailPass = String(body.get('smtpPass') || '');
         if (newMailPass) state.site.smtpPass = newMailPass;
         saveState();
-        redirect(res, '/admin/settings');
+        redirect(res, '/admin/settings?ok=1');
       });
       return;
     }
@@ -840,7 +840,7 @@ async function handleRequestInner(req, res) {
 
   /* RSS */
   if (pathname === '/feed.xml') {
-    send(res, 200, buildFeed(req), { 'Content-Type': 'application/rss+xml; charset=utf-8' });
+    send(res, 200, buildFeed(req), { 'Content-Type': 'text/xml; charset=utf-8' });
     return;
   }
 
@@ -858,13 +858,13 @@ async function handleRequestInner(req, res) {
       if (!safeEqual(body.get('csrf') || '', csrf())) {
         const msg = '页面已过期，请重试';
         if (ajax) { jsonSend(res, 400, { ok: false, error: msg }); return; }
-        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 400);
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), user: currentUser(req) }), 400);
         return;
       }
       if (!postAccess.verifyPassword(post, body.get('password') || '')) {
         const msg = '密码不正确，请重试';
         if (ajax) { jsonSend(res, 403, { ok: false, error: msg }); return; }
-        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), admin: isAdmin(req) }), 403);
+        htmlSend(res, shell({ archiveTitle: '加密动态', body: unlockPage(post, msg, requestCtx(req), back), user: currentUser(req) }), 403);
         return;
       }
       if (ajax) { jsonSend(res, { ok: true, back: back }, { 'Set-Cookie': postAccess.unlockCookie(cid) }); return; }
@@ -886,7 +886,7 @@ async function handleRequestInner(req, res) {
     if (postAccess.isEncrypted(post) && !postAccess.canBypassLock(me, post)
       && !postAccess.isUnlocked(parseCookies(req), post.cid)) {
       const body = unlockPage(post, '', ctx);
-      htmlSend(res, shell({ archiveTitle: '加密动态', body: body, admin: isAdmin(req) }));
+      htmlSend(res, shell({ archiveTitle: '加密动态', body: body, user: currentUser(req) }));
       return;
     }
     recordVisit(req);
@@ -895,7 +895,7 @@ async function handleRequestInner(req, res) {
       + '<span class="fc-detail-title">详情</span></div>'
       + cardHtml(post, true, ctx)
       + '<div class="footer"><span class="footer-text">没有更多了</span></div>';
-    htmlSend(res, shell({ archiveTitle: post.title, body: body, admin: isAdmin(req) }));
+    htmlSend(res, shell({ archiveTitle: post.title, body: body, user: currentUser(req) }));
     return;
   }
 
@@ -915,7 +915,7 @@ async function handleRequestInner(req, res) {
       + '<span class="fc-text fc-page-text">' + content + '</span>'
       + '</div></div></article>'
       + '<div class="footer"><span class="footer-text">没有更多了</span></div>';
-    htmlSend(res, shell({ archiveTitle: page.title, body: body, admin: isAdmin(req) }));
+    htmlSend(res, shell({ archiveTitle: page.title, body: body, user: currentUser(req) }));
     return;
   }
 
@@ -969,13 +969,13 @@ async function handleRequestInner(req, res) {
   const ctx = requestCtx(req);
   const basePath = isIndex ? '/' : pathname;
   const body = listBody(slice, page, totalPages, archiveTitle, isIndex, filterQuery, ctx, basePath);
-  htmlSend(res, shell({ archiveTitle: archiveTitle, body: body, admin: isAdmin(req) }));
+  htmlSend(res, shell({ archiveTitle: archiveTitle, body: body, user: currentUser(req) }));
 }
 
 function notFound(req, res) {
   const body = '<div class="fc-detail-bar"><a class="fc-detail-back" href="/">返回</a><span class="fc-detail-title">404</span></div>'
     + '<div class="fc-empty">页面不存在</div>';
-  htmlSend(res, shell({ archiveTitle: '404', body: body, admin: isAdmin(req) }), 404);
+  htmlSend(res, shell({ archiveTitle: '404', body: body, user: currentUser(req) }), 404);
 }
 
 /* ==================== 点赞 / 评论接口 ==================== */
@@ -1086,7 +1086,7 @@ function handleComment(req, res) {
       '__typecho_remember_mail=' + encodeURIComponent(mail) + '; Path=/; Max-Age=2592000; SameSite=Lax',
       '__typecho_remember_url=' + encodeURIComponent(url) + '; Path=/; Max-Age=2592000; SameSite=Lax'
     ];
-    const avatarOut = me ? (me.mail ? mailAvatar(me.mail) : ownerAvatar()) : mailAvatar(mail);
+    const avatarOut = me ? (userAvatarUrl(me) || (me.mail ? mailAvatar(me.mail) : ownerAvatar())) : mailAvatar(mail);
     jsonSend(res, {
       list: list,
       avatar: avatarOut,
