@@ -18,7 +18,7 @@ const { linkBlank, mediaParse } = require('./media');
 const postAccess = require('./postAccess');
 const { resolve: resolveMeting } = require('./meting');
 const { handleMetingApi } = require('./metingApi');
-const { handleM3u8, publicOrigin, serveM3u8Raw, serveSegmentRedirect } = require('./parse');
+const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
 const rateLimit = require('./rateLimit');
 const { handleInstall } = require('./routes/install');
 const { handleToolParse } = require('./routes/tools');
@@ -117,11 +117,6 @@ async function handleRequestInner(req, res) {
   }
   if (req.method === 'GET' && pathname === '/m3u8') {
     handleM3u8(req, res);
-    return;
-  }
-  /* /hls/ 路由内 http→https 跳转：只回 302 Location，不转发视频字节 */
-  if (req.method === 'GET' && pathname === '/hls/seg') {
-    await serveSegmentRedirect(req, res, u.searchParams.get('url') || '');
     return;
   }
   /* 路径形式：/hls/https://host/path/index.m3u8（: 与 / 不转码） */
