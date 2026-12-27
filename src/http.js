@@ -1,19 +1,5 @@
 'use strict';
 
-const context = require('./context');
-
-/* HTTPS 页面下允许浏览器把 http 子资源（含 XHR 与重定向目标）升级为 https，
-   避免上游 302 到 http:// 触发 Mixed Content，且无需服务端转发视频字节 */
-function isHttpsReq(req) {
-  if (!req) return false;
-  if (req.socket && req.socket.encrypted) return true;
-  const proto = String(req.headers && req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  if (proto === 'https') return true;
-  if (proto === 'http') return false;
-  const host = String(req.headers && req.headers.host || '');
-  return !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
-}
-
 function send(res, status, body, headers) {
   /* 客户端已断开或响应已结束时直接放弃，避免向已销毁的 socket 写入 */
   if (!res || res.destroyed || res.writableEnded) return;
@@ -31,10 +17,7 @@ function send(res, status, body, headers) {
 }
 
 function htmlSend(res, body, status) {
-  const ctx = context.current();
-  const h = { 'Content-Type': 'text/html; charset=utf-8' };
-  if (isHttpsReq(ctx && ctx.req)) h['Content-Security-Policy'] = 'upgrade-insecure-requests';
-  send(res, status || 200, body, h);
+  send(res, status || 200, body, { 'Content-Type': 'text/html; charset=utf-8' });
 }
 
 function jsonSend(res, obj, extra, moreHeaders) {

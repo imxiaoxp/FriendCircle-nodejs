@@ -760,20 +760,6 @@ module.exports = {
 "src/http.js": function (module, exports, require) {
 'use strict';
 
-const context = require('./context');
-
-/* HTTPS 页面下允许浏览器把 http 子资源（含 XHR 与重定向目标）升级为 https，
-   避免上游 302 到 http:// 触发 Mixed Content，且无需服务端转发视频字节 */
-function isHttpsReq(req) {
-  if (!req) return false;
-  if (req.socket && req.socket.encrypted) return true;
-  const proto = String(req.headers && req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  if (proto === 'https') return true;
-  if (proto === 'http') return false;
-  const host = String(req.headers && req.headers.host || '');
-  return !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
-}
-
 function send(res, status, body, headers) {
   /* 客户端已断开或响应已结束时直接放弃，避免向已销毁的 socket 写入 */
   if (!res || res.destroyed || res.writableEnded) return;
@@ -791,10 +777,7 @@ function send(res, status, body, headers) {
 }
 
 function htmlSend(res, body, status) {
-  const ctx = context.current();
-  const h = { 'Content-Type': 'text/html; charset=utf-8' };
-  if (isHttpsReq(ctx && ctx.req)) h['Content-Security-Policy'] = 'upgrade-insecure-requests';
-  send(res, status || 200, body, h);
+  send(res, status || 200, body, { 'Content-Type': 'text/html; charset=utf-8' });
 }
 
 function jsonSend(res, obj, extra, moreHeaders) {
@@ -855,30 +838,6 @@ module.exports = {
   redirect,
   parseCookies,
   readBody
-};
-
-},
-"src/context.js": function (module, exports, require) {
-'use strict';
-
-/* 请求级上下文：让 csrfInput() 等无参视图函数能拿到当前 req/res。
-   零依赖，随 build.js 原样打包。 */
-
-const { AsyncLocalStorage } = require('node:async_hooks');
-
-const store = new AsyncLocalStorage();
-
-function run(req, res, fn) {
-  return store.run({ req: req, res: res }, fn);
-}
-
-function current() {
-  return store.getStore() || null;
-}
-
-module.exports = {
-  run,
-  current
 };
 
 },
@@ -1676,7 +1635,7 @@ const { linkBlank, mediaParse } = require('./media');
 const postAccess = require('./postAccess');
 const { resolve: resolveMeting } = require('./meting');
 const { handleMetingApi } = require('./metingApi');
-const { handleM3u8, publicOrigin, serveM3u8Raw } = require('./parse');
+const { handleM3u8, publicOrigin, serveM3u8Raw, serveSegmentRedirect } = require('./parse');
 const rateLimit = require('./rateLimit');
 const { handleInstall } = require('./routes/install');
 const { handleToolParse } = require('./routes/tools');
@@ -1775,6 +1734,11 @@ async function handleRequestInner(req, res) {
   }
   if (req.method === 'GET' && pathname === '/m3u8') {
     handleM3u8(req, res);
+    return;
+  }
+  /* /hls/ 路由内 http→https 跳转：只回 302 Location，不转发视频字节 */
+  if (req.method === 'GET' && pathname === '/hls/seg') {
+    await serveSegmentRedirect(req, res, u.searchParams.get('url') || '');
     return;
   }
   /* 路径形式：/hls/https://host/path/index.m3u8（: 与 / 不转码） */
@@ -2871,6 +2835,30 @@ module.exports = {
   csrf,
   csrfInput,
   mailTaken
+};
+
+},
+"src/context.js": function (module, exports, require) {
+'use strict';
+
+/* 请求级上下文：让 csrfInput() 等无参视图函数能拿到当前 req/res。
+   零依赖，随 build.js 原样打包。 */
+
+const { AsyncLocalStorage } = require('node:async_hooks');
+
+const store = new AsyncLocalStorage();
+
+function run(req, res, fn) {
+  return store.run({ req: req, res: res }, fn);
+}
+
+function current() {
+  return store.getStore() || null;
+}
+
+module.exports = {
+  run,
+  current
 };
 
 },
@@ -4228,8 +4216,77 @@ function firstStreamUri(content) {
 
 const HLS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-/* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组） */
-function processM3u8(content, baseUrl, mode) {
+const HLS_SEG_REDIRECT = '/hls/seg';
+
+function upgradeScheme(url) {
+  return /^http:\/\//i.test(url) ? 'https://' + url.slice(7) : url;
+}
+
+function segmentRedirectUrl(url) {
+  return HLS_SEG_REDIRECT + '?url=' + encodeURIComponent(url);
+}
+
+/* 逐跳解析片段重定向链，把首个降级到 http:// 的跳转升级为 https:// 并返回；
+   只读取响应头不下载视频字节，避免 HTTPS 页面下 XHR 跟随 http 跳转触发 Mixed Content */
+async function resolveHttpsSegment(rawUrl) {
+  let current = await assertPublicUrl(rawUrl, '片段地址');
+  const seen = new Set();
+  for (let hop = 0; hop <= 5; hop += 1) {
+    if (seen.has(current.href)) break;
+    seen.add(current.href);
+    let r;
+    try {
+      r = await fetch(current.href, {
+        method: 'GET', redirect: 'manual',
+        headers: { 'User-Agent': HLS_UA, 'Accept': '*/*', 'Range': 'bytes=0-0' },
+        signal: AbortSignal.timeout(15000)
+      });
+    } catch (e) {
+      return upgradeScheme(current.href);
+    }
+    if (r.body) { try { await r.body.cancel(); } catch (e) { /* 忽略 */ } }
+    const loc = r.headers.get('location');
+    if (r.status >= 300 && r.status < 400 && loc) {
+      let next;
+      try { next = new URL(loc, current); } catch (e) { return upgradeScheme(current.href); }
+      if (next.protocol !== 'http:' && next.protocol !== 'https:') return upgradeScheme(current.href);
+      if (next.protocol === 'http:') { next.protocol = 'https:'; return next.href; }
+      current = await assertPublicUrl(next.href, '片段地址');
+      continue;
+    }
+    return upgradeScheme(current.href);
+  }
+  return upgradeScheme(current.href);
+}
+
+/* /hls/ 路由内的 http→https 跳转：只返回 302 Location，不转发任何视频字节 */
+async function serveSegmentRedirect(req, res, input) {
+  const target = String(input || '').trim();
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  if (!target) {
+    res.statusCode = 400;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.end('缺少片段地址');
+    return;
+  }
+  let upgraded;
+  try {
+    upgraded = await resolveHttpsSegment(target);
+  } catch (e) {
+    res.statusCode = 502;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.end('无法解析片段地址：' + (e && e.message ? e.message : '网络错误'));
+    return;
+  }
+  res.statusCode = 302;
+  res.setHeader('Location', upgraded);
+  res.end();
+}
+
+/* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组）；
+   redirectSegments 为 true 时把片段地址改写为 /hls/seg 协议升级跳转 */
+function processM3u8(content, baseUrl, mode, redirectSegments) {
   const lines = content.split(/\r?\n/);
   const del = new Set();
   if (mode === 'segments') {
@@ -4275,10 +4332,10 @@ function processM3u8(content, baseUrl, mode) {
     if (del.has(i)) return;
     const t = line.trim();
     if (t && t.charAt(0) !== '#') {
-      /* http 放行策略：允许 http 上游播放列表，但输出给浏览器的片段一律升级为 https，
-         配合页面 CSP upgrade-insecure-requests 自动升级 302 跳转中的 http 地址，无需服务端代理流量 */
+      /* /hls/ 路由内 http→https：允许 http 上游播放列表，输出片段一律升级为 https；
+         上游 302 降级到 http 时改走 /hls/seg 的 302 协议升级，不经本站转发视频字节 */
       const abs = m3u8Resolve(baseUrl, t);
-      out.push(/^http:\/\//i.test(abs) ? 'https://' + abs.slice(7) : abs);
+      out.push(redirectSegments ? segmentRedirectUrl(abs) : upgradeScheme(abs));
     } else if (mode === 'segments' && t === '#EXT-X-DISCONTINUITY') {
       const prev = out.length ? out[out.length - 1].trim() : '';
       if (prev !== '#EXT-X-DISCONTINUITY' && prev !== '#EXT-X-ENDLIST') out.push(line);
@@ -4299,7 +4356,17 @@ async function buildM3u8(url) {
     base = subPl.url;
     content = subPl.content;
   }
-  return processM3u8(content, base, m3u8Mode(url));
+  const mode = m3u8Mode(url);
+  const plain = processM3u8(content, base, mode, false);
+  const first = plain.split(/\r?\n/).map(function (l) { return l.trim(); })
+    .find(function (l) { return l && l.charAt(0) !== '#'; });
+  if (first && /^https:\/\//i.test(first)) {
+    try {
+      /* 上游 302 降级到 http 时，本份播放列表的片段改走 /hls/seg 的 302 协议升级 */
+      if (await resolveHttpsSegment(first) !== first) return processM3u8(content, base, mode, true);
+    } catch (e) { /* 探测失败则按常规 https 输出 */ }
+  }
+  return plain;
 }
 
 async function handleM3u8(req, res) {
@@ -4465,6 +4532,9 @@ module.exports = {
   buildM3u8,
   handleM3u8,
   m3u8PathEncode,
+  upgradeScheme,
+  segmentRedirectUrl,
+  serveSegmentRedirect,
   serveM3u8Raw,
   DOUYIN_COOKIE,
   DOUYIN_UA,
@@ -8923,7 +8993,7 @@ module.exports = {
 
 }
 };
-const __maps = {"src/config.js":{},"src/context.js":{},"src/http.js":{"./context":"src/context.js"},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
+const __maps = {"src/config.js":{},"src/http.js":{},"src/session.js":{"./http":"src/http.js","./state":"src/state.js"},"src/utils.js":{},"src/state.js":{"./config":"src/config.js","./session":"src/session.js","./utils":"src/utils.js"},"src/storage/model.js":{"../state":"src/state.js"},"src/storage/sqlite.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js"},"src/storage/mysql.js":{"./model":"src/storage/model.js"},"src/storage/postgres.js":{"./model":"src/storage/model.js"},"src/storage/net.js":{},"src/storage/supabase.js":{"./model":"src/storage/model.js","./net":"src/storage/net.js"},"src/storage/index.js":{"../config":"src/config.js","../state":"src/state.js","./model":"src/storage/model.js","./sqlite":"src/storage/sqlite.js","./mysql":"src/storage/mysql.js","./postgres":"src/storage/postgres.js","./supabase":"src/storage/supabase.js","./net":"src/storage/net.js"},"src/context.js":{},"src/auth.js":{"./context":"src/context.js","./session":"src/session.js","./state":"src/state.js"},"src/urlSafety.js":{},"src/bili.js":{"./state":"src/state.js","./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/captcha.js":{},"src/site.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/collect.js":{"./http":"src/http.js","./site":"src/site.js"},"src/emoji.js":{"./config":"src/config.js","./utils":"src/utils.js"},"src/comments.js":{"./emoji":"src/emoji.js","./http":"src/http.js","./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/parse.js":{"./http":"src/http.js","./urlSafety":"src/urlSafety.js"},"src/sanitize.js":{"./utils":"src/utils.js"},"src/markdown.js":{"./sanitize":"src/sanitize.js","./utils":"src/utils.js"},"src/meting.js":{},"src/media.js":{"./bili":"src/bili.js","./meting":"src/meting.js","./utils":"src/utils.js"},"src/renderCache.js":{},"src/linkPreview.js":{"./urlSafety":"src/urlSafety.js","./utils":"src/utils.js"},"src/postAccess.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/views/card.js":{"../auth":"src/auth.js","../comments":"src/comments.js","../emoji":"src/emoji.js","../markdown":"src/markdown.js","../media":"src/media.js","../renderCache":"src/renderCache.js","../linkPreview":"src/linkPreview.js","../postAccess":"src/postAccess.js","../site":"src/site.js","../state":"src/state.js","../utils":"src/utils.js"},"src/feed.js":{"./parse":"src/parse.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js","./views/card":"src/views/card.js","./postAccess":"src/postAccess.js"},"src/libCdn.js":{"./site":"src/site.js"},"src/mail.js":{"./auth":"src/auth.js","./site":"src/site.js","./state":"src/state.js","./utils":"src/utils.js"},"src/nickname.js":{},"src/metingApi.js":{"./http":"src/http.js","./parse":"src/parse.js","./urlSafety":"src/urlSafety.js"},"src/stats.js":{"./state":"src/state.js","./utils":"src/utils.js"},"src/rateLimit.js":{"./stats":"src/stats.js","./state":"src/state.js"},"src/views/admin/shell.js":{"../../auth":"src/auth.js","../../http":"src/http.js","../../site":"src/site.js","../../utils":"src/utils.js"},"src/views/admin/auth.js":{"../../auth":"src/auth.js","../../mail":"src/mail.js","../../site":"src/site.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/routes/install.js":{"../auth":"src/auth.js","../config":"src/config.js","../http":"src/http.js","../state":"src/state.js","../storage/index":"src/storage/index.js","../utils":"src/utils.js","../views/admin/auth":"src/views/admin/auth.js"},"src/routes/tools.js":{"../auth":"src/auth.js","../bili":"src/bili.js","../http":"src/http.js","../meting":"src/meting.js","../metingApi":"src/metingApi.js","../parse":"src/parse.js","../utils":"src/utils.js"},"src/static.js":{"./config":"src/config.js","./http":"src/http.js"},"src/voter.js":{"./http":"src/http.js","./auth":"src/auth.js"},"src/views/admin/pages.js":{"../../auth":"src/auth.js","../../bili":"src/bili.js","../../config":"src/config.js","../../libCdn":"src/libCdn.js","../../site":"src/site.js","../../state":"src/state.js","../../storage/index":"src/storage/index.js","../../utils":"src/utils.js","./shell":"src/views/admin/shell.js"},"src/views/admin/tools.js":{"../../auth":"src/auth.js","./shell":"src/views/admin/shell.js"},"src/views/list.js":{"../auth":"src/auth.js","../http":"src/http.js","../utils":"src/utils.js","./card":"src/views/card.js"},"src/views/shell.js":{"../config":"src/config.js","../libCdn":"src/libCdn.js","../site":"src/site.js","../stats":"src/stats.js","../utils":"src/utils.js"},"src/router.js":{"./auth":"src/auth.js","./bili":"src/bili.js","./captcha":"src/captcha.js","./collect":"src/collect.js","./comments":"src/comments.js","./config":"src/config.js","./context":"src/context.js","./emoji":"src/emoji.js","./feed":"src/feed.js","./http":"src/http.js","./libCdn":"src/libCdn.js","./mail":"src/mail.js","./markdown":"src/markdown.js","./nickname":"src/nickname.js","./media":"src/media.js","./postAccess":"src/postAccess.js","./meting":"src/meting.js","./metingApi":"src/metingApi.js","./parse":"src/parse.js","./rateLimit":"src/rateLimit.js","./routes/install":"src/routes/install.js","./routes/tools":"src/routes/tools.js","./linkPreview":"src/linkPreview.js","./site":"src/site.js","./session":"src/session.js","./state":"src/state.js","./storage":"src/storage/index.js","./static":"src/static.js","./stats":"src/stats.js","./utils":"src/utils.js","./voter":"src/voter.js","./views/admin/auth":"src/views/admin/auth.js","./views/admin/pages":"src/views/admin/pages.js","./views/admin/shell":"src/views/admin/shell.js","./views/admin/tools":"src/views/admin/tools.js","./views/card":"src/views/card.js","./views/list":"src/views/list.js","./views/shell":"src/views/shell.js"},"server.js":{"./src/config":"src/config.js","./src/storage":"src/storage/index.js","./src/state":"src/state.js","./src/router":"src/router.js"}};
 const __cache = {};
 function __load(id) {
   if (__cache[id]) return __cache[id].exports;

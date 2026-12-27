@@ -102,8 +102,77 @@ function firstStreamUri(content) {
 
 const HLS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-/* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组） */
-function processM3u8(content, baseUrl, mode) {
+const HLS_SEG_REDIRECT = '/hls/seg';
+
+function upgradeScheme(url) {
+  return /^http:\/\//i.test(url) ? 'https://' + url.slice(7) : url;
+}
+
+function segmentRedirectUrl(url) {
+  return HLS_SEG_REDIRECT + '?url=' + encodeURIComponent(url);
+}
+
+/* 逐跳解析片段重定向链，把首个降级到 http:// 的跳转升级为 https:// 并返回；
+   只读取响应头不下载视频字节，避免 HTTPS 页面下 XHR 跟随 http 跳转触发 Mixed Content */
+async function resolveHttpsSegment(rawUrl) {
+  let current = await assertPublicUrl(rawUrl, '片段地址');
+  const seen = new Set();
+  for (let hop = 0; hop <= 5; hop += 1) {
+    if (seen.has(current.href)) break;
+    seen.add(current.href);
+    let r;
+    try {
+      r = await fetch(current.href, {
+        method: 'GET', redirect: 'manual',
+        headers: { 'User-Agent': HLS_UA, 'Accept': '*/*', 'Range': 'bytes=0-0' },
+        signal: AbortSignal.timeout(15000)
+      });
+    } catch (e) {
+      return upgradeScheme(current.href);
+    }
+    if (r.body) { try { await r.body.cancel(); } catch (e) { /* 忽略 */ } }
+    const loc = r.headers.get('location');
+    if (r.status >= 300 && r.status < 400 && loc) {
+      let next;
+      try { next = new URL(loc, current); } catch (e) { return upgradeScheme(current.href); }
+      if (next.protocol !== 'http:' && next.protocol !== 'https:') return upgradeScheme(current.href);
+      if (next.protocol === 'http:') { next.protocol = 'https:'; return next.href; }
+      current = await assertPublicUrl(next.href, '片段地址');
+      continue;
+    }
+    return upgradeScheme(current.href);
+  }
+  return upgradeScheme(current.href);
+}
+
+/* /hls/ 路由内的 http→https 跳转：只返回 302 Location，不转发任何视频字节 */
+async function serveSegmentRedirect(req, res, input) {
+  const target = String(input || '').trim();
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-store');
+  if (!target) {
+    res.statusCode = 400;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.end('缺少片段地址');
+    return;
+  }
+  let upgraded;
+  try {
+    upgraded = await resolveHttpsSegment(target);
+  } catch (e) {
+    res.statusCode = 502;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.end('无法解析片段地址：' + (e && e.message ? e.message : '网络错误'));
+    return;
+  }
+  res.statusCode = 302;
+  res.setHeader('Location', upgraded);
+  res.end();
+}
+
+/* 按 HLS 规范补全片段地址；mode: none / segments（xgplay 按固定片段删除后重组）/ discontinuity（删 EXT-X-DISCONTINUITY 包裹组）；
+   redirectSegments 为 true 时把片段地址改写为 /hls/seg 协议升级跳转 */
+function processM3u8(content, baseUrl, mode, redirectSegments) {
   const lines = content.split(/\r?\n/);
   const del = new Set();
   if (mode === 'segments') {
@@ -149,10 +218,10 @@ function processM3u8(content, baseUrl, mode) {
     if (del.has(i)) return;
     const t = line.trim();
     if (t && t.charAt(0) !== '#') {
-      /* http 放行策略：允许 http 上游播放列表，但输出给浏览器的片段一律升级为 https，
-         配合页面 CSP upgrade-insecure-requests 自动升级 302 跳转中的 http 地址，无需服务端代理流量 */
+      /* /hls/ 路由内 http→https：允许 http 上游播放列表，输出片段一律升级为 https；
+         上游 302 降级到 http 时改走 /hls/seg 的 302 协议升级，不经本站转发视频字节 */
       const abs = m3u8Resolve(baseUrl, t);
-      out.push(/^http:\/\//i.test(abs) ? 'https://' + abs.slice(7) : abs);
+      out.push(redirectSegments ? segmentRedirectUrl(abs) : upgradeScheme(abs));
     } else if (mode === 'segments' && t === '#EXT-X-DISCONTINUITY') {
       const prev = out.length ? out[out.length - 1].trim() : '';
       if (prev !== '#EXT-X-DISCONTINUITY' && prev !== '#EXT-X-ENDLIST') out.push(line);
@@ -173,7 +242,17 @@ async function buildM3u8(url) {
     base = subPl.url;
     content = subPl.content;
   }
-  return processM3u8(content, base, m3u8Mode(url));
+  const mode = m3u8Mode(url);
+  const plain = processM3u8(content, base, mode, false);
+  const first = plain.split(/\r?\n/).map(function (l) { return l.trim(); })
+    .find(function (l) { return l && l.charAt(0) !== '#'; });
+  if (first && /^https:\/\//i.test(first)) {
+    try {
+      /* 上游 302 降级到 http 时，本份播放列表的片段改走 /hls/seg 的 302 协议升级 */
+      if (await resolveHttpsSegment(first) !== first) return processM3u8(content, base, mode, true);
+    } catch (e) { /* 探测失败则按常规 https 输出 */ }
+  }
+  return plain;
 }
 
 async function handleM3u8(req, res) {
@@ -339,6 +418,9 @@ module.exports = {
   buildM3u8,
   handleM3u8,
   m3u8PathEncode,
+  upgradeScheme,
+  segmentRedirectUrl,
+  serveSegmentRedirect,
   serveM3u8Raw,
   DOUYIN_COOKIE,
   DOUYIN_UA,
