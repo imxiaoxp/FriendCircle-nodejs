@@ -70,32 +70,43 @@ cd dist && ./run.sh
 
 优先级：环境变量 > `data/storage.json` > 本地 SQLite。
 
-常用环境变量（写入 `.env.local` 或由进程注入）：
+常用环境变量（写入 `.env.local` 或由进程注入）。按用途分组，只填实际用到的那一组即可：
 
 ```sh
-PORT=8000
-ADMIN_PASSWORD=后台环境密码
-FC_STORAGE_TYPE=mysql   # 可选 sqlite / mysql / postgres / supabase
+# ---------- 基础 ----------
+PORT=8000                             # 监听端口，默认 8000
+ADMIN_PASSWORD=后台环境密码            # 可选：设置后每次启动都会同步为管理员密码并注销旧会话
+FC_TRUST_PROXY=127.0.0.1,10.0.0.0/8   # 可选：信任的代理网段，默认不信任 X-Forwarded-For
+DOUYIN_COOKIE=                        # 可选：抖音解析 Cookie，留空使用内置默认值
+
+# ---------- 存储类型（留空则按下方填写的数据库变量自动推断；SQLite 无需任何配置）----------
+FC_STORAGE_TYPE=mysql                 # sqlite / mysql / postgres / supabase
+
+# ---------- MySQL（FC_STORAGE_TYPE=mysql 时填写）----------
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
 MYSQL_USER=node
 MYSQL_PASSWORD=数据库密码
 MYSQL_DATABASE=node
-FC_DB_SSL=0
+FC_DB_SSL=0                           # 1 启用 TLS；MySQL 8 的 caching_sha2_password 认证建议开启
+
+# ---------- PostgreSQL（FC_STORAGE_TYPE=postgres 时填写）----------
 PGHOST=127.0.0.1
 PGPORT=5432
 PGUSER=node
 PGPASSWORD=数据库密码
 PGDATABASE=node
+
+# ---------- Supabase（FC_STORAGE_TYPE=supabase 时填写）----------
 SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
+
+# ---------- 连接串（可选，二选一即可替代上面单个字段，自动识别 MySQL / PostgreSQL）----------
 DATABASE_URL=
-FC_TRUST_PROXY=127.0.0.1,10.0.0.0/8
-DOUYIN_COOKIE=
 ```
 
-- PostgreSQL 也兼容 `POSTGRES_HOST/PORT/USER/PASSWORD/DB`；`DATABASE_URL` 自动识别 MySQL / PostgreSQL
-- `FC_TRUST_PROXY` 默认为空，不信任 `X-Forwarded-For`；仅在来源匹配时才用它识别访客 IP
+- `DATABASE_URL` 形如 `mysql://user:pass@host:3306/db` 或 `postgres://user:pass@host:5432/db`，优先级高于单个字段
+- PostgreSQL 也兼容 `POSTGRES_HOST/PORT/USER/PASSWORD/DB` 命名
 - `node server.js` 不会自动读取 `.env.local`，如需使用请执行 `node --env-file=.env.local server.js`
 - 关系型分表：`fc_meta`、`fc_settings`、`fc_users`、`fc_posts`、`fc_comments`、`fc_pages`、`fc_likes`、`fc_visits`；MySQL / PostgreSQL 自动建表，Supabase 需先执行 `supabase-schema.sql`
 - 启动时若已配置远程存储但连接失败，会先自动重试（最多 10 次，间隔从 1 秒逐步放宽到 8 秒）；仍失败则暂时关闭安装流程，站点返回 503「数据库未就绪」提示，不写入空数据，避免覆盖原有内容
